@@ -34,7 +34,7 @@ Windows 桌面应用：从组卷网入库试题，拖拽组卷，在应用内修
 | `src/main/browser.ts` | 采集用内置浏览器（会话分区 `persist:zujuan`，登录 Cookie 即时转持久，公式图按 SVG 获取） |
 | `src/main/db.ts` | SQLite 表结构与迁移（node:sqlite，无原生模块；触发器保证原题只读、版本只增不改） |
 | `src/main/assets.ts` / `asset-protocol.ts` | 图片按内容哈希存储与 `ewb-asset://` 协议 |
-| `src/main/library/` | 入库：拆题脚本 `extract-script.ts`（含知识点与难度）、图片下载、去重、入库任务；查询与各项题数 `queries.ts`；章节与知识点、难度写入 `classify.ts` |
+| `src/main/library/` | 入库：拆题脚本 `extract-script.ts`（含知识点与难度）、试卷页拆题前显示答案 `reveal-answers.ts`、图片下载、去重、入库任务；查询与各项题数 `queries.ts`；章节与知识点、难度写入 `classify.ts` |
 | `src/main/papers/` | 试卷、草稿、版本、下载记录的数据操作，试卷分类 `classify.ts`；草稿里题目 id、大题 id 必须唯一 |
 | `src/main/tags.ts` | 标签（题目标签与试卷标签各一套，共用实现） |
 | `src/main/export/` | 下载：内容规则 `document.ts`、PDF `pdf.ts`（勾「留作答区域」时先由 `paginate.ts` 在隐藏窗口里量高度、按页摊开作答空白再打印）、Word `docx.ts`、答题卡 `card.ts` / `render-card-html.ts`（计算题把题干抄在框里）、下载前检查 `check.ts`、文件名 `file-name.ts`、下载流程 `service.ts` |

@@ -12,9 +12,10 @@ import { openDatabase } from '../src/main/db.ts'
 import { saveQuestionMeta } from '../src/main/library/classify.ts'
 import { commitPages } from '../src/main/library/commit.ts'
 import { SeenQuestions } from '../src/main/library/dedupe.ts'
-import { extractScript, type ExtractedPage } from '../src/main/library/extract-script.ts'
+import { answerStateScript, extractScript, type AnswerState, type ExtractedPage } from '../src/main/library/extract-script.ts'
 import { MAX_IMAGE_BYTES, downloadImage, sniffImageExt, type ImageFetcher } from '../src/main/library/images.ts'
 import { preparePage, toPreview } from '../src/main/library/prepare.ts'
+import { REVEAL, revealAnswers, type RevealDeps } from '../src/main/library/reveal-answers.ts'
 import { deleteQuestion, listQuestionTypes, listQuestions, listSourcePapers } from '../src/main/library/queries.ts'
 import { DIFFICULTY_TIERS, difficultyTier } from '../src/shared/classify.ts'
 import { classifyZujuanUrl, normalizeImportUrl, primaryQuestionType, splitPastedLinks } from '../src/shared/library.ts'
@@ -41,6 +42,7 @@ interface PageRun {
   probe: ExtractedPage
   domBefore: string
   domAfter: string
+  reveal?: { first: AnswerState; last: AnswerState; clicks: number } // 名字以 reveal 开头的页面：拆题前先跑显示答案
 }
 
 const SYNTHETIC: Record<string, string> = {
@@ -112,7 +114,61 @@ const SYNTHETIC: Record<string, string> = {
 <div class="exam-item__cnt">5. 按要求排序：<br>1. 苹果<br>2. 香蕉</div><div hidden class="exam-item__opt"><div class="item answer"></div></div></div>
 <div class="tk-quest-item" questionid="900012"><div class="ques-additional"><span class="addi-info"><span class="info-cnt">填空题</span></span><a class="ques-src">来源乙</a></div>
 <div class="exam-item__cnt">6. 下一题</div><div hidden class="exam-item__opt"><div class="item answer"></div></div></div>
-</section></article></body></html>`
+</section></article></body></html>`,
+  // 2026-12 线上单题页的结构（.ques-detail-page）：题头「单选题 | 适中 (0.65)」，来源直接链到原始出处卷，
+  // 知识点在「考查维度」（data-id 是编号，链接是 #，学科取页面上的 /czsx/zsd 链接），答案区带「答案解析」标题与版权声明，下方有相似题推荐
+  newQuestion: `<!doctype html><html><head><title>构造单题-组卷网</title></head><body>
+<div class="item user-entry"><a>我的</a></div>
+<main class="page ques-detail-page"><article class="left-box"><div class="ques-detail-wrapper">
+<section class="quest-content"><div class="quesroot tk-quest-item" questionid="900101">
+<div class="ques-additional"><div class="top-msg"><a class="addi-msg ques-src" href="/2p900200.html" title="原始出处：构造中学2025-2026学年七年级上学期第一次月考数学试题">构造·七年级上·月考</a>
+<div class="infos"><b class="gap"></b><span class="addi-info"><span class="info-cnt qt-name">单选题</span></span><b class="gap"></b><span class="addi-info"><span class="info-cnt">适中 (0.65)</span></span><b class="gap"></b></div><a class="share-btn">分享</a></div></div>
+<div class="wrapper quesdiv"><div class="exam-item__cnt">下列各数中最小的是（　　）<br>A．1　B．0　C．-1　D．2</div></div>
+<div class="exam-item__info"><div class="info-msgs"><span class="text-item">2022/11/03 更新</span></div><div class="ctrl-box"><a class="ctrl-btn">纠错</a><a class="addques add-exam-btn ctrl-btn" qyname="单选题" qdvalue="0.65">加入试题篮</a></div></div>
+</div></section>
+<section class="ques-dimensions"><h3 class="title-bar">考查维度</h3>
+<div class="ques-dimension-item"><span class="title-txt">知识点</span><div class="dimension-list"><a class="dimension-item" href="#" data-id="4740">倒数</a><a class="dimension-item" href="#" data-id="4748">两个有理数的乘法运算</a></div></div>
+<div class="ques-dimension-item"><span class="title-txt">关键能力</span><div class="dimension-list"><a class="dimension-item" href="#" data-id="77">数学运算能力</a></div></div>
+</section>
+<section class="answer-box"><h3 class="title-bar">答案解析</h3><div class="exam-item__opt"><img src="https://imzujuan.xkw.com/answer/a.png"></div><div class="explain-prompt">声明：本试题解析著作权归学科网及组卷网所有</div></section>
+</div></article>
+<section class="rec-tests tk-tabs"><h3 class="title-bar"><span class="title-txt">相似题推荐</span></h3><div class="tab-box">
+<div class="tk-quest-item quesroot" questionid="900102"><div class="exam-item__cnt">推荐题</div>
+<div class="ques-dimension-item"><span class="title-txt">知识点</span><a class="dimension-item" href="#" data-id="9999">推荐知识点</a></div>
+<section class="answer-box"><div class="exam-item__opt">推荐答案</div></section></div></div></section>
+<nav><a href="/czsx/zsd4677/">有理数</a><a href="/czsx/zsd4740/">倒数</a></nav>
+</main></body></html>`,
+  // 登录后的试卷页：答案区是空的，点「显示全部答案和解析」后逐题加载（第一题图片、第二题文字），再点一次取消。点击次数记在 body 上
+  revealOn: revealPage('<a>我的</a>', ''),
+  // 未登录：页头有可见的「登录」按钮，不点
+  revealLoggedOut: revealPage('<a class="login-btn" href="#">登录</a>', ''),
+  // 已经勾上但答案还没出来：不点（再点会取消勾选）
+  revealAlreadyOn: revealPage('<a>我的</a>', ' checked')
+}
+
+function revealPage(headerInner: string, checked: string): string {
+  const item = (qid: string, no: number): string =>
+    `<div class="tk-quest-item" questionid="${qid}"><div class="ques-additional"><span class="addi-info"><span class="info-cnt">单选题</span></span><a class="ques-src">来源戊</a></div>
+<div class="exam-item__cnt">${no}. 第${no}题</div><div hidden class="exam-item__opt"><div class="item answer"></div></div></div>`
+  return `<!doctype html><html><head><title>构造试卷-组卷网</title></head><body data-clicks="0">
+<div class="item user-entry">${headerInner}</div>
+<div class="ctrl-bar"><span class="tklabel-checkbox show-answer checkbox-default${checked}"><input hidden value="false" type="checkbox" name="showAnswer" id="isshowAnswer"><label for="isshowAnswer" class="checkbox-label"><i class="checkbox-icon"></i><span class="label-txt">显示全部答案和解析</span></label></span></div>
+<article class="exam-cnt"><h2 class="exam-title"><div class="title-txt"><span class="txt">构造试卷</span></div></h2><section class="exam-list"><h4 class="sec-title"><span>一、单选题</span></h4>
+${item('900031', 1)}
+${item('900032', 2)}
+</section></article>
+<script>
+document.querySelector('.show-answer label').addEventListener('click', () => {
+  document.body.dataset.clicks = String(Number(document.body.dataset.clicks) + 1)
+  const box = document.querySelector('.show-answer')
+  box.classList.toggle('checked')
+  const on = box.classList.contains('checked')
+  document.querySelectorAll('.exam-item__opt .item.answer').forEach((a, i) => setTimeout(() => {
+    a.parentElement.hidden = !on
+    a.innerHTML = on ? (i === 0 ? '<img src="https://imzujuan.xkw.com/answer/1.png">' : '<p>【答案】B</p>') : ''
+  }, 150 * (i + 1)))
+})
+</script></body></html>`
 }
 
 async function runPages(files: Record<string, string>): Promise<Record<string, PageRun>> {
@@ -122,7 +178,7 @@ async function runPages(files: Record<string, string>): Promise<Record<string, P
   const app = await electron.launch({ executablePath: electronPath, args: [join(dir, 'main.cjs')] })
   try {
     const result = await app.evaluate(
-      async ({ BrowserWindow, session }, { files, extract, probe }) => {
+      async ({ BrowserWindow, session }, { files, extract, probe, revealClick, revealRead }) => {
         // 样本页里的图片地址指向真实站点：测试期间一律拦截，不产生网络访问
         const ses = session.fromPartition('import-test')
         ses.webRequest.onBeforeRequest((details, cb) => cb({ cancel: !/^(file|data|devtools):/.test(details.url) }))
@@ -131,16 +187,29 @@ async function runPages(files: Record<string, string>): Promise<Record<string, P
           const win = new BrowserWindow({ show: false, webPreferences: { session: ses, sandbox: true } })
           await win.loadFile(file)
           const run = (code: string): Promise<unknown> => win.webContents.executeJavaScriptInIsolatedWorld(7001, [{ code }])
+          let reveal: unknown = undefined
+          if (name.startsWith('reveal')) {
+            const first = (await run(revealClick)) as { clicked: boolean; filled: number; total: number }
+            let last = first
+            const t0 = Date.now()
+            // 点了就等答案加载齐；没点也等一会儿，确认答案不会自己出现
+            while (Date.now() - t0 < (first.clicked ? 3000 : 600)) {
+              await new Promise((resolve) => setTimeout(resolve, 100))
+              last = (await run(revealRead)) as typeof first
+              if (first.clicked && last.filled >= last.total) break
+            }
+            reveal = { first, last, clicks: Number(await run('document.body.dataset.clicks')) }
+          }
           const domBefore = await run('document.documentElement.outerHTML')
           const probeResult = await run(probe)
           const page = await run(extract)
           const domAfter = await run('document.documentElement.outerHTML')
-          out[name] = { page, probe: probeResult, domBefore, domAfter }
+          out[name] = { page, probe: probeResult, domBefore, domAfter, reveal }
           win.destroy()
         }
         return out
       },
-      { files, extract: extractScript(), probe: extractScript(true) }
+      { files, extract: extractScript(), probe: extractScript(true), revealClick: answerStateScript(true), revealRead: answerStateScript(false) }
     )
     return result as Record<string, PageRun>
   } finally {
@@ -449,6 +518,129 @@ await check('单题页答案里不混知识点（知识点区块仍从答案里�
   const evil = runs.evilQuestion.page.questions[0]
   assert.equal(evil.answerHtml, '<p>答案图</p><p><img src="ewb-pending:0">戊</p>')
   assert.deepEqual(evil.knowledge, [])
+})
+
+await check('2026-12 新版单题页：题型、难度、原始出处、考查维度里的知识点、答案只取图不带声明，不读相似题推荐', () => {
+  const { page, probe, domBefore, domAfter } = runs.newQuestion
+  assert.equal(probe.kind, 'question')
+  assert.equal(page.kind, 'question')
+  assert.equal(page.questions.length, 1)
+  const q = page.questions[0]
+  assert.equal(q.qid, '900101')
+  assert.equal(q.questionType, '单选题')
+  assert.equal(q.sourceLabel, '构造·七年级上·月考')
+  assert.equal(q.difficulty, 0.65)
+  assert.equal(q.difficultyLabel, '适中')
+  assert.deepEqual(q.knowledge, [
+    { id: 4740, name: '倒数', subject: 'czsx' },
+    { id: 4748, name: '两个有理数的乘法运算', subject: 'czsx' }
+  ])
+  assert.ok(q.stemText.startsWith('下列各数中最小的是'))
+  assert.ok(!/纠错|加入试题篮|推荐/.test(q.stemText))
+  assert.match(q.answerHtml ?? '', /^<p><img src="ewb-pending:\d+"><\/p>$/)
+  const answerImage = page.images[Number(/ewb-pending:(\d+)/.exec(q.answerHtml!)![1])]
+  assert.equal(answerImage, 'https://imzujuan.xkw.com/answer/a.png')
+  assert.deepEqual(page.origin, { url: 'https://zujuan.xkw.com/2p900200.html', title: '构造中学2025-2026学年七年级上学期第一次月考数学试题' })
+  assert.equal(domBefore, domAfter)
+})
+
+await check('试卷页显示答案：已登录且没勾选时点一下，答案加载齐后拆进每道题', () => {
+  const { reveal, page } = runs.revealOn
+  assert.deepEqual(reveal!.first, { loggedIn: true, toggle: 'off', total: 2, filled: 0, clicked: true })
+  assert.deepEqual(reveal!.last, { loggedIn: true, toggle: 'on', total: 2, filled: 2, clicked: false })
+  assert.equal(reveal!.clicks, 1)
+  assert.match(page.questions[0].answerHtml ?? '', /^<p><img src="ewb-pending:\d+"><\/p>$/)
+  assert.equal(page.questions[1].answerHtml, '<p>【答案】B</p>')
+})
+
+await check('试卷页显示答案：未登录不点；已勾上的不再点（再点会取消）', () => {
+  const out = runs.revealLoggedOut
+  assert.deepEqual(out.reveal!.first, { loggedIn: false, toggle: 'off', total: 2, filled: 0, clicked: false })
+  assert.equal(out.reveal!.clicks, 0)
+  assert.deepEqual(out.page.questions.map((q) => q.answerHtml), [null, null])
+  const on = runs.revealAlreadyOn
+  assert.deepEqual(on.reveal!.first, { loggedIn: true, toggle: 'on', total: 2, filled: 0, clicked: false })
+  assert.equal(on.reveal!.clicks, 0)
+  // 真实样本是未登录时存的：不点
+  for (const name of ['math', 'english', 'physics']) {
+    assert.equal(runs[name].reveal, undefined)
+  }
+})
+
+// 等待逻辑：假时钟，按给定的答案数序列推进
+function fakeReveal(states: Array<Partial<AnswerState> | Error>, opts: { stopAfter?: number } = {}): { deps: RevealDeps; calls: boolean[]; elapsed: () => number } {
+  let t = 0
+  const calls: boolean[] = []
+  let polls = 0
+  const base: AnswerState = { loggedIn: true, toggle: 'off', total: 3, filled: 0, clicked: false }
+  return {
+    calls,
+    elapsed: () => t,
+    deps: {
+      readState: async (click) => {
+        calls.push(click)
+        const next = states[Math.min(calls.length - 1, states.length - 1)]
+        if (next instanceof Error) throw next
+        return { ...base, ...next }
+      },
+      shouldStop: () => opts.stopAfter !== undefined && polls >= opts.stopAfter,
+      onStop: () => {
+        throw new Error('已取消')
+      },
+      sleep: async (ms) => {
+        t += ms
+        polls++
+      },
+      now: () => t
+    }
+  }
+}
+
+await check('显示答案的等待：不需要、跳过、加载齐、停滞、一直没有、页面跳转、取消', async () => {
+  let f = fakeReveal([{ filled: 3 }])
+  assert.equal(await revealAnswers(f.deps), 'not-needed')
+  assert.deepEqual(f.calls, [true])
+  f = fakeReveal([{ total: 0 }])
+  assert.equal(await revealAnswers(f.deps), 'not-needed')
+  f = fakeReveal([{ loggedIn: false }])
+  assert.equal(await revealAnswers(f.deps), 'skipped')
+  assert.deepEqual(f.calls, [true])
+  f = fakeReveal([{ toggle: 'none' }])
+  assert.equal(await revealAnswers(f.deps), 'skipped')
+
+  f = fakeReveal([{ clicked: true }, { toggle: 'on', filled: 1 }, { toggle: 'on', filled: 2 }, { toggle: 'on', filled: 3 }])
+  assert.equal(await revealAnswers(f.deps), 'complete')
+  assert.deepEqual(f.calls, [true, false, false, false])
+
+  // 已勾上、答案还在加载：不点，照样等
+  f = fakeReveal([{ toggle: 'on' }, { toggle: 'on', filled: 3 }])
+  assert.equal(await revealAnswers(f.deps), 'complete')
+
+  // 加载到一半停住：停了 idleMs 就按已有的拆
+  f = fakeReveal([{ clicked: true }, { toggle: 'on', filled: 2 }])
+  assert.equal(await revealAnswers(f.deps), 'partial')
+  assert.ok(f.elapsed() > REVEAL.idleMs && f.elapsed() <= REVEAL.idleMs + 2 * REVEAL.pollMs, `停滞后等了 ${f.elapsed()}ms`)
+
+  // 点了一道答案都没出来（没有权限等）：等 firstMs
+  f = fakeReveal([{ clicked: true }, { toggle: 'on', filled: 0 }])
+  assert.equal(await revealAnswers(f.deps), 'partial')
+  assert.ok(f.elapsed() > REVEAL.firstMs && f.elapsed() <= REVEAL.firstMs + 2 * REVEAL.pollMs, `没有答案时等了 ${f.elapsed()}ms`)
+
+  // 一直在涨但很慢：最多等 maxMs
+  const slow: Partial<AnswerState>[] = [{ clicked: true, total: 1000 }]
+  for (let i = 1; i < 1000; i++) slow.push({ toggle: 'on', total: 1000, filled: i })
+  f = fakeReveal(slow)
+  assert.equal(await revealAnswers(f.deps), 'partial')
+  assert.ok(f.elapsed() >= REVEAL.maxMs && f.elapsed() <= REVEAL.maxMs + REVEAL.pollMs)
+
+  f = fakeReveal([new Error('跳转中')])
+  assert.equal(await revealAnswers(f.deps), 'page-changed')
+  f = fakeReveal([{ clicked: true }, new Error('跳转中')])
+  assert.equal(await revealAnswers(f.deps), 'page-changed')
+
+  f = fakeReveal([{ clicked: true }, { toggle: 'on', filled: 1 }], { stopAfter: 2 })
+  await assert.rejects(revealAnswers(f.deps), /已取消/)
+  assert.ok(f.calls.length <= 3, '取消后不再读页面')
 })
 
 // 档位表与组卷网页面一致的守卫：试卷页上每一对（档位文字，系数）都要落在 difficultyTier 给出的同名档位里

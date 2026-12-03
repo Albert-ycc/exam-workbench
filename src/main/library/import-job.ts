@@ -16,9 +16,10 @@ import { collectSession } from '../browser'
 import type { AppContext } from '../context'
 import { commitPages } from './commit'
 import { SeenQuestions } from './dedupe'
-import { extractScript, type ExtractedPage } from './extract-script'
+import { answerStateScript, extractScript, type AnswerState, type ExtractedPage } from './extract-script'
 import { MAX_IMAGE_BYTES, type FetchedImage, type ImageFetcher } from './images'
 import { preparePage, toPreview, type PreparedPage } from './prepare'
+import { revealAnswers } from './reveal-answers'
 
 const EXTRACT_WORLD = 7001
 const POLL_MS = 700
@@ -286,6 +287,16 @@ export class ImportService {
         if (probe.kind !== 'none') {
           if (loading && Date.now() - startedAt < OPEN_TIMEOUT_MS) continue
           this.setWaiting(job, null)
+          // 试卷页先把答案显示出来；页面恰好跳转时下面的拆题会失败，等下一轮重来
+          if (probe.kind === 'paper') {
+            await revealAnswers({
+              readState: async (click) => (await contents.executeJavaScriptInIsolatedWorld(EXTRACT_WORLD, [{ code: answerStateScript(click) }])) as AnswerState,
+              shouldStop: () => job.cancelled,
+              onStop: () => {
+                throw new CancelledError()
+              }
+            })
+          }
           try {
             return await this.runScript(contents, extractScript())
           } catch {

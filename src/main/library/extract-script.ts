@@ -46,7 +46,8 @@ export function extractInPage(options?: { probeOnly?: boolean }): ExtractedPage 
   const textOf = (el: Element | null | undefined): string => (el ? collapse(el.textContent || '') : '')
 
   // ---------- 页面类型 ----------
-  const detailRoot = doc.querySelector('.test-detail-page .quest-content .quesroot')
+  // 单题页两种结构都认：.test-detail-page（2026-10 的样本）与 .ques-detail-page（2026-12 线上所见）
+  const detailRoot = doc.querySelector('.test-detail-page .quest-content .quesroot') || doc.querySelector('.ques-detail-page .quest-content .quesroot')
   function paperItems(): Element[] {
     const scope = doc.querySelector('.exam-cnt') || doc
     return Array.from(scope.querySelectorAll('.tk-quest-item')).filter(
@@ -152,6 +153,34 @@ export function extractInPage(options?: { probeOnly?: boolean }): ExtractedPage 
       if (id === null || id <= 0 || !name || seenIds.has(id)) continue
       seenIds.add(id)
       result.push({ id, name, subject: fromHref ? fromHref[1] : '' })
+    }
+    return result
+  }
+  // 新单题页的「考查维度 · 知识点」：a.dimension-item 的 data-id 是知识点编号、链接是 #；
+  // 学科代码从页面里指向同一知识点的链接（/czsx/zsd4740/）读，找不到就取页面上最常见的学科代码
+  function readDimensionKnowledge(scope: Element | Document): { id: number; name: string; subject: string }[] {
+    const groups = Array.from(scope.querySelectorAll('.ques-dimension-item')).filter((g) => !g.closest('.rec-tests') && /^知识点/.test(textOf(g.querySelector('.title-txt'))))
+    const subjectOf = new Map<string, string>()
+    const counts = new Map<string, number>()
+    for (const a of Array.from(doc.querySelectorAll('a[href*="/zsd"]'))) {
+      const m = /^(?:https?:\/\/[^/]+)?\/([a-z]{2,8})\/zsd(\d+)(?![\d])/.exec(a.getAttribute('href') || '')
+      if (!m) continue
+      if (!subjectOf.has(m[2])) subjectOf.set(m[2], m[1])
+      counts.set(m[1], (counts.get(m[1]) || 0) + 1)
+    }
+    const common = Array.from(counts.entries()).sort((x, y) => y[1] - x[1])[0]
+    const result: { id: number; name: string; subject: string }[] = []
+    const seenIds = new Set<number>()
+    for (const group of groups) {
+      for (const item of Array.from(group.querySelectorAll('a.dimension-item[data-id]'))) {
+        const raw = (item.getAttribute('data-id') || '').trim()
+        if (!/^\d{1,12}$/.test(raw)) continue
+        const id = Number(raw)
+        const name = textOf(item)
+        if (id <= 0 || !name || seenIds.has(id)) continue
+        seenIds.add(id)
+        result.push({ id, name, subject: subjectOf.get(raw) || (common ? common[0] : '') })
+      }
     }
     return result
   }
@@ -493,46 +522,56 @@ export function extractInPage(options?: { probeOnly?: boolean }): ExtractedPage 
       })
     })
   } else if (detailRoot) {
+    // 旧结构：「题型：」「题号：」「难度：」信息行、.src-box 原始出处、答案区里的知识点。
+    // 新结构（.ques-detail-page）：题型与「适中 (0.65)」在题头 .infos，来源 a.ques-src 直接链到原始出处卷，
+    // 知识点在「考查维度」里（a.dimension-item 的 data-id 是知识点编号，链接是 #），答案在答案区的 .exam-item__opt
+    const pageRoot = detailRoot.closest('.test-detail-page, .ques-detail-page') || doc
+    const notRecommended = (el: Element): boolean => !el.closest('.rec-tests')
     const infoItems = Array.from(detailRoot.querySelectorAll('.info-list .info-item')).map((el) => textOf(el))
     const typeItem = infoItems.find((t) => /^题型[：:]/.test(t))
     const idItem = infoItems.find((t) => /^题号[：:]/.test(t))
-    const srcItem = detailRoot.querySelector('.src-box .src-item')
+    const srcItem = detailRoot.querySelector('.src-box .src-item') || detailRoot.querySelector('.ques-additional a.ques-src')
     const originTitle = srcItem ? (srcItem.getAttribute('title') || '').replace(/^原始出处[：:]\s*/, '') : ''
-    if (originTitle) {
+    if (srcItem && originTitle) {
       const link = Array.from(detailRoot.querySelectorAll('.more-src-links a[href]')).find((a) => (a.getAttribute('title') || '') === originTitle)
-      if (link) {
+      const href = link ? link.getAttribute('href') || '' : /^\/\d*p\d+\.html$/.test(srcItem.getAttribute('href') || '') ? srcItem.getAttribute('href') || '' : ''
+      if (href) {
         try {
-          origin = { url: new URL(link.getAttribute('href') || '', 'https://zujuan.xkw.com/').href, title: originTitle }
+          origin = { url: new URL(href, 'https://zujuan.xkw.com/').href, title: originTitle }
         } catch {
           origin = null
         }
       }
     }
-    // 答案区：去掉知识点与未登录提示后，还有内容才算答案
-    const answerBox = doc.querySelector('.test-detail-page .answer-box')
+    // 答案区：新结构只取 .exam-item__opt（不带「答案解析」标题与版权声明）；旧结构去掉知识点与未登录提示。还有内容才算答案
+    const answerBox = Array.from(pageRoot.querySelectorAll('.answer-box')).filter(notRecommended)[0] || null
     let answer: Element | null = null
     if (answerBox) {
-      const copy = answerBox.cloneNode(true) as Element
-      copy.querySelectorAll('.knowledges, .need-login').forEach((el) => el.remove())
+      const opt = answerBox.querySelector(':scope > .exam-item__opt')
+      const copy = (opt || answerBox).cloneNode(true) as Element
+      copy.querySelectorAll('.knowledges, .need-login, .title-bar, .explain-prompt').forEach((el) => el.remove())
       if (collapse(copy.textContent || '') || copy.querySelector('img')) answer = copy
     }
-    // 知识点在答案区的 .knowledges 里（先于上面的克隆读，答案里不混知识点）；页面下方的相似题推荐不读
-    const notRecommended = (el: Element): boolean => !el.closest('.rec-tests')
-    let knowledgeLinks = Array.from(doc.querySelectorAll('.test-detail-page .answer-box a.knowledge-name')).filter(notRecommended)
+    // 知识点：旧结构在答案区的 .knowledges 里（先于上面的克隆读，答案里不混知识点）；页面下方的相似题推荐不读
+    let knowledgeLinks = Array.from(pageRoot.querySelectorAll('.answer-box a.knowledge-name')).filter(notRecommended)
     if (knowledgeLinks.length === 0) knowledgeLinks = Array.from(detailRoot.querySelectorAll('a.knowledge-name')).filter(notRecommended)
+    let knowledge = readKnowledge(knowledgeLinks)
+    if (knowledge.length === 0) knowledge = readDimensionKnowledge(pageRoot)
     const difficultyItem = infoItems.find((t) => /^难度[：:]/.test(t))
     const adder = detailRoot.querySelector('a.addques[qdvalue]')
-    const difficulty = parseCoefficient(difficultyItem ? difficultyItem.replace(/^难度[：:]\s*/, '') : '') ?? (adder ? parseCoefficient(adder.getAttribute('qdvalue') || '') : null)
+    const headDifficulty = typeItem ? { coefficient: null, label: '' } : readPaperDifficulty(detailRoot)
+    const difficulty = parseCoefficient(difficultyItem ? difficultyItem.replace(/^难度[：:]\s*/, '') : '') ?? headDifficulty.coefficient ?? (adder ? parseCoefficient(adder.getAttribute('qdvalue') || '') : null)
+    const headType = textOf(detailRoot.querySelector('.ques-additional .qt-name')) || (adder ? collapse(adder.getAttribute('qyname') || '') : '')
     sources.push({
       qid: detailRoot.getAttribute('questionid') || (idItem ? idItem.replace(/^题号[：:]\s*/, '') : null),
-      stem: detailRoot.querySelector('.quest-cnt') || detailRoot,
+      stem: detailRoot.querySelector('.quest-cnt') || detailRoot.querySelector('.exam-item__cnt') || detailRoot,
       answer,
-      type: typeItem ? typeItem.replace(/^题型[：:]\s*/, '') : '',
+      type: typeItem ? typeItem.replace(/^题型[：:]\s*/, '') : headType,
       sourceLabel: textOf(srcItem),
       sectionTitle: '',
-      knowledge: readKnowledge(knowledgeLinks),
+      knowledge,
       difficulty,
-      difficultyLabel: ''
+      difficultyLabel: headDifficulty.coefficient !== null && headDifficulty.coefficient === difficulty ? headDifficulty.label : ''
     })
   }
 
@@ -589,4 +628,46 @@ export function extractInPage(options?: { probeOnly?: boolean }): ExtractedPage 
 // 注入页面的脚本文本；走 Electron 隔离世界执行，不受页面脚本改写全局对象的影响
 export function extractScript(probeOnly = false): string {
   return `(${extractInPage.toString()})(${JSON.stringify({ probeOnly })})`
+}
+
+// ---------- 试卷页的答案 ----------
+// 登录后的试卷页答案默认是空的：勾选「显示全部答案和解析」后，组卷网才逐题把答案（多为图片）加载进 .exam-item__opt，
+// 刷新后勾选不保留。入库拆题前由应用替用户勾上，等答案加载完再拆。
+// click 为 true 时，只在「已登录、勾选框没勾、答案没齐」时点一下勾选框（已勾上再点会取消）；除此之外不动页面。
+// 与 extractInPage 一样经 .toString() 注入，必须自包含。
+
+export interface AnswerState {
+  loggedIn: boolean // 页头认得出且没有可见的「登录」按钮
+  toggle: 'none' | 'off' | 'on' // 「显示全部答案和解析」勾选框
+  total: number // 试卷页题目数
+  filled: number // 答案区已有内容的题目数
+  clicked: boolean
+}
+
+export function answerStateInPage(click: boolean): AnswerState {
+  const doc = document
+  const scope = doc.querySelector('.exam-cnt') || doc
+  const items = Array.from(scope.querySelectorAll('.tk-quest-item')).filter(
+    (el) => !el.closest('.rec-tests') && !(el.parentElement && el.parentElement.closest('.tk-quest-item'))
+  )
+  const filled = items.filter((item) => {
+    const answer = item.querySelector('.exam-item__opt .item.answer')
+    return Boolean(answer && ((answer.textContent || '').trim() || answer.querySelector('img')))
+  }).length
+  const header = doc.querySelector('.item.join-member, .item.invite-award, .item.user-entry')
+  const loginBtn = doc.querySelector('.user-entry .login-btn') as HTMLElement | null
+  const loggedIn = Boolean(header) && !(loginBtn && loginBtn.offsetParent !== null)
+  const box = doc.querySelector('.show-answer')
+  const toggle: 'none' | 'off' | 'on' = !box ? 'none' : box.classList.contains('checked') ? 'on' : 'off'
+  let clicked = false
+  const label = box ? (box.querySelector('label.checkbox-label') as HTMLElement | null) : null
+  if (click && loggedIn && toggle === 'off' && label && items.length > 0 && filled < items.length) {
+    label.click()
+    clicked = true
+  }
+  return { loggedIn, toggle, total: items.length, filled, clicked }
+}
+
+export function answerStateScript(click = false): string {
+  return `(${answerStateInPage.toString()})(${JSON.stringify(click)})`
 }

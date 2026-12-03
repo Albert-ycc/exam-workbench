@@ -277,6 +277,41 @@ try {
   assert.ok(physicsAfter.every((q) => JSON.stringify(q.knowledge) === knowledgeBefore.get(q.id)), '补齐难度时已有的知识点不动')
   log('再入物理卷原页面：摘要「已在库 26 道（不重复入库）」，「已在库，将补齐知识点与难度 4 道」，4 道标「将补齐」；补齐后 26 道都有难度，知识点不变，库里仍是 69 道')
 
+  // 8. 登录后的试卷页：答案默认是空的，勾上「显示全部答案和解析」才逐题加载。入库时应用替用户勾上，等答案到齐再拆
+  //    （由数学卷样本改成已登录的样子，题目编号前加 8 当作新题；页面脚本在勾选后分批填入答案图）
+  const REVEAL_PATH = '/2p4444444.html'
+  const revealScript = `<script>
+document.querySelector('.show-answer label.checkbox-label').addEventListener('click', function () {
+  document.body.setAttribute('data-reveal-clicks', String(Number(document.body.getAttribute('data-reveal-clicks') || 0) + 1))
+  document.querySelector('.show-answer').classList.add('checked')
+  document.querySelectorAll('.exam-cnt .exam-item__opt .item.answer').forEach(function (a, i) {
+    setTimeout(function () {
+      a.parentElement.removeAttribute('hidden')
+      a.innerHTML = '<img src="https://staticzujuan.xkw.com/quesimg/Upload/answer/e2e-reveal-' + i + '.png" style="vertical-align:middle;max-width:100%;">'
+    }, 300 + 40 * i)
+  })
+})
+</script></body>`
+  const mathSample = readFileSync(join(FIXTURES, 'zujuan-math-7a.html'), 'utf8')
+  const revealHtml = mathSample
+    .replace('class="login-btn">登录</a>', 'class="user-name">我的</a>')
+    .replace(/questionid="(\d+)"/g, 'questionid="8$1"')
+    .replace('</body>', revealScript)
+  assert.notEqual(revealHtml.indexOf('class="user-name">我的</a>'), -1)
+  assert.equal(revealHtml.split('questionid="8').length - 1, 23)
+  await servePage(REVEAL_PATH, revealHtml)
+  await startPaste([`https://zujuan.xkw.com${REVEAL_PATH}`])
+  assert.equal(await summary(), '拆出23道、带答案23道、已在库0道（入库时跳过）')
+  assert.equal(await window.locator('.import-questions li .ui-tag--ok', { hasText: '有答案' }).count(), 23)
+  await shots('8-preview-answers-revealed')
+  await button('确认入库').click()
+  assert.equal(await result(), '新增23道，跳过0道（已在库）')
+  await button('关闭').click()
+  const revealed = (await window.evaluate(() => window.workbench.library.listQuestions({ limit: 1000 }))).items.filter((q) => (q.zujuanQid ?? '').startsWith('8'))
+  assert.equal(revealed.length, 23)
+  assert.ok(revealed.every((q) => /^<p><img src="ewb-asset:\/\/[0-9a-f]{64}\.png"[^>]*><\/p>$/.test(q.answerHtml ?? '')), '23 道的答案都是存进库里的图片')
+  log('登录后的试卷页：入库时替用户勾上「显示全部答案和解析」，等答案到齐再拆；预览「带答案 23 道」，入库后 23 道的答案都是存进库里的图片')
+
   // 拦截函数接住了内置浏览器会话里的全部 https 请求（页面自带的站点资源也在内）；这里只记录试卷 / 单题页的加载次数
   const served = await app.evaluate(() => (globalThis as unknown as { __ewb: { served: string[] } }).__ewb.served)
   console.log(`  拦截日志：试卷/单题页请求 ${served.filter((u) => /zujuan\.xkw\.com\/\d+[pq]\d+\.html/.test(u)).length} 次`)
