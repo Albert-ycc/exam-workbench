@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 export const FIXTURES_DIR = resolve(import.meta.dirname, '../test/fixtures')
-export const FIXTURE_FILES = ['zujuan-math-7a.html', 'zujuan-english-7a.html', 'zujuan-physics-8a.html', 'zujuan-question-math.html'] as const
+export const FIXTURE_FILES = ['zujuan-math-7a.html', 'zujuan-english-7a.html', 'zujuan-physics-8a.html', 'zujuan-question-math.html', 'zujuan-basket-2026-12.html'] as const
 
 export function missingFixtures(): string[] {
   return FIXTURE_FILES.filter((name) => !existsSync(join(FIXTURES_DIR, name)))

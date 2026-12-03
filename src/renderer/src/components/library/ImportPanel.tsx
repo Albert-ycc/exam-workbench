@@ -1,6 +1,6 @@
 // 采集页右侧的入库面板：粘贴链接、入库进度、入库预览、完成提示。
 // 内置浏览器是原生视图，会盖住界面里的弹窗，所以做成挤压浏览器区域的侧栏，不用弹窗。
-import { splitPastedLinks, type ImportPreview } from '@shared/library'
+import { classifyZujuanUrl, splitPastedLinks, type ImportPreview } from '@shared/library'
 import { navigateTo } from '../../navigation'
 import { Button, Tag } from '../ui'
 import { importActions, invalidLinks, useImportState } from './importStore'
@@ -113,6 +113,9 @@ function PasteForm({ onClose }: { onClose: () => void }) {
   const text = state.draft
   const links = splitPastedLinks(text)
   const invalid = invalidLinks(text)
+  // 组卷中心与智能组卷预览页是组卷网的页面，只是所有人共用一个网址：提示改用整页入库，不说「不是组卷网链接」
+  const shared = invalid.map((line) => classifyZujuanUrl(line)).find((kind) => kind === 'basket' || kind === 'smart')
+  const sharedPage = shared === 'basket' || shared === 'smart' ? shared : null
   return (
     <section className="import-panel" aria-label="粘贴链接入库">
       <header>
@@ -130,7 +133,12 @@ function PasteForm({ onClose }: { onClose: () => void }) {
           onChange={(e) => importActions.setDraft(e.target.value)}
         />
         <p className="import-hint">逐条在内置浏览器里打开，每条之间间隔几秒。遇到安全验证会暂停，等待在内置浏览器里完成验证。</p>
-        {invalid.length > 0 && (
+        {invalid.length > 0 && sharedPage && (
+          <p className="import-error" role="alert">
+            {sharedPage === 'basket' ? '组卷中心' : '智能组卷预览页'}没有固定链接，请在内置浏览器里打开后点「整页入库」
+          </p>
+        )}
+        {invalid.length > 0 && !sharedPage && (
           <p className="import-error" role="alert">
             {invalid.length} 行不是组卷网的试卷页或试题页链接：{invalid[0].length > 48 ? invalid[0].slice(0, 48) + '…' : invalid[0]}
             {invalid.length > 1 ? ' 等' : ''}

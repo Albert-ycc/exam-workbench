@@ -2,6 +2,7 @@
 //   整页读不到知识点 / 读不到难度、只有几道读不到 → 预览提示后果与补救办法 → 确认入库
 //   → 再入同一链接，预览「已在库，将补齐知识点与难度 N 道」、按钮「补齐知识点与难度」→ 确认 → 库里补齐、不新增题
 //   → 没有可补的时确认置灰 → 入库完成后直接点「粘贴链接入库」能出粘贴框
+//   → 登录后的试卷页替用户勾上「显示全部答案和解析」→ 组卷中心粘贴链接提示改用整页入库，整页入库时逐题点开答案
 // 用法：node test/e2e/import-classify.e2e.ts [证据目录]
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -311,6 +312,61 @@ document.querySelector('.show-answer label.checkbox-label').addEventListener('cl
   assert.equal(revealed.length, 23)
   assert.ok(revealed.every((q) => /^<p><img src="ewb-asset:\/\/[0-9a-f]{64}\.png"[^>]*><\/p>$/.test(q.answerHtml ?? '')), '23 道的答案都是存进库里的图片')
   log('登录后的试卷页：入库时替用户勾上「显示全部答案和解析」，等答案到齐再拆；预览「带答案 23 道」，入库后 23 道的答案都是存进库里的图片')
+
+  // 9. 组卷中心（/zujuan/）：没有固定链接，只能整页入库；答案要逐题点开才加载。入库时应用逐题点开、等答案到齐再拆
+  //    （2026-12 线上存下的组卷中心样本，题目编号前加 7 当作新题，卷名换成构造的；页面脚本在点开题目后填入答案图）
+  const BASKET_URL = 'https://zujuan.xkw.com/zujuan/'
+  const basketScript = `<script>
+document.addEventListener('click', function (event) {
+  var div = event.target.closest('[data-action="openQuesAnswer"]')
+  if (!div) return
+  var opt = div.querySelector('.exam-item__opt')
+  var show = opt.style.display === 'none'
+  opt.style.display = show ? '' : 'none'
+  if (!show) return
+  var answer = div.querySelector('.item.answer')
+  setTimeout(function () {
+    answer.innerHTML = '<div class="answer-parse-html"><img src="https://imzujuan.xkw.com/getAnswerAndParse/' + div.getAttribute('data-q-id') + '/2/e2e.png"></div>'
+  }, 200)
+})
+</script></body>`
+  const basketHtml = readFileSync(join(FIXTURES, 'zujuan-basket-2026-12.html'), 'utf8')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '')
+    .replace(/data-q-id="(\d+)"/g, 'data-q-id="7$1"')
+    .replace(/(<div[^>]*class="main-title"[^>]*>)[^<]*/, '$1构造组卷中心试卷')
+    .replace('</body>', basketScript)
+  assert.equal(basketHtml.split('class="wrapper quesdiv"').length - 1, 25)
+  assert.equal(basketHtml.split('<div class="skeleton">').length - 1, 25, '样本里 25 道题的答案都还没加载')
+  await servePage('/zujuan/', basketHtml)
+  await nav('采集').click()
+  await button('粘贴链接入库').click()
+  await window.locator('.import-textarea').fill(BASKET_URL)
+  assert.equal(squash(await window.locator('.import-error').innerText()), squash('组卷中心没有固定链接，请在内置浏览器里打开后点「整页入库」'))
+  assert.equal(await button('开始入库').isDisabled(), true)
+  await window.locator('.import-textarea').fill('')
+  await window.locator('.import-panel').getByRole('button', { name: '关闭' }).click()
+  await window.evaluate((url) => window.workbench.browser.navigate(url), BASKET_URL)
+  await window.waitForFunction(async (url) => {
+    const state = await window.workbench.browser.getState()
+    return state.url === url && !state.loading
+  }, BASKET_URL, { timeout: 60_000 })
+  await window.waitForFunction(() => !(document.querySelector('.toolbar-actions .ui-btn--primary') as HTMLButtonElement).disabled, null, { timeout: 60_000 })
+  await button('整页入库').click()
+  assert.equal(await summary(), '拆出25道、带答案25道、已在库0道（入库时跳过）')
+  await shots('9-basket-preview')
+  await button('确认入库').click()
+  assert.equal(await result(), '新增25道，跳过0道（已在库）')
+  await button('关闭').click()
+  const basketQids = new Set([...basketHtml.matchAll(/class="wrapper quesdiv"[^>]*data-q-id="(\d+)"/g)].map((m) => m[1]))
+  assert.equal(basketQids.size, 25)
+  const basketStored = (await window.evaluate(() => window.workbench.library.listQuestions({ limit: 1000 }))).items.filter((q) => basketQids.has(q.zujuanQid ?? ''))
+  assert.equal(basketStored.length, 25)
+  assert.ok(basketStored.every((q) => /^<p><img src="ewb-asset:\/\/[0-9a-f]{64}\.png"[^>]*><\/p>$/.test(q.answerHtml ?? '')), '25 道的答案都是存进库里的图片')
+  assert.ok(basketStored.every((q) => !/本题\d+分/.test(q.stemHtml)), '题干不带「(本题N分)」')
+  assert.deepEqual([...new Set(basketStored.map((q) => q.questionType))].sort(), ['单选题', '填空题', '解答题'].sort())
+  const basketSource = (await window.evaluate(() => window.workbench.library.listSourcePapers())).find((p) => p.title === '构造组卷中心试卷')
+  assert.ok(basketSource && /^https:\/\/zujuan\.xkw\.com\/zujuan\/#sp-[0-9a-f]{12}$/.test(basketSource.url) && basketSource.questionCount === 25, JSON.stringify(basketSource))
+  log('组卷中心：粘贴链接提示改用整页入库；整页入库时逐题点开答案、等到齐再拆，预览「拆出 25 道、带答案 25 道」，入库后答案都是库里的图片，题干不带分值标注，题型取大题名，来源卷记在组卷中心卷名下')
 
   // 拦截函数接住了内置浏览器会话里的全部 https 请求（页面自带的站点资源也在内）；这里只记录试卷 / 单题页的加载次数
   const served = await app.evaluate(() => (globalThis as unknown as { __ewb: { served: string[] } }).__ewb.served)

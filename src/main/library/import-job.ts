@@ -98,7 +98,7 @@ export class ImportService {
       const url = normalizeImportUrl(line)
       if (!url) {
         const kind = classifyZujuanUrl(line)
-        throw new Error(kind === 'smart' ? '智能组卷预览页没有固定链接，请在内置浏览器里打开后点「整页入库」' : `不是组卷网的试卷或试题链接：${line}`)
+        throw new Error(kind === 'smart' || kind === 'basket' ? `${kind === 'smart' ? '智能组卷预览页' : '组卷中心'}没有固定链接，请在内置浏览器里打开后点「整页入库」` : `不是组卷网的试卷或试题链接：${line}`)
       }
       if (!urls.includes(url)) urls.push(url)
     }
@@ -287,16 +287,14 @@ export class ImportService {
         if (probe.kind !== 'none') {
           if (loading && Date.now() - startedAt < OPEN_TIMEOUT_MS) continue
           this.setWaiting(job, null)
-          // 试卷页先把答案显示出来；页面恰好跳转时下面的拆题会失败，等下一轮重来
-          if (probe.kind === 'paper') {
-            await revealAnswers({
-              readState: async (click) => (await contents.executeJavaScriptInIsolatedWorld(EXTRACT_WORLD, [{ code: answerStateScript(click) }])) as AnswerState,
-              shouldStop: () => job.cancelled,
-              onStop: () => {
-                throw new CancelledError()
-              }
-            })
-          }
+          // 先把答案显示出来（试卷页勾选、组卷中心逐题点开、单题页等答案填好）；页面恰好跳转时下面的拆题会失败，等下一轮重来
+          await revealAnswers({
+            readState: async (click) => (await contents.executeJavaScriptInIsolatedWorld(EXTRACT_WORLD, [{ code: answerStateScript(click) }])) as AnswerState,
+            shouldStop: () => job.cancelled,
+            onStop: () => {
+              throw new CancelledError()
+            }
+          })
           try {
             return await this.runScript(contents, extractScript())
           } catch {

@@ -161,8 +161,9 @@ export const LIBRARY_IPC = {
 
 export const ZUJUAN_HOST = 'zujuan.xkw.com'
 
-// paper：试卷页 /2p3543573.html；question：单题页 /2q17150767.html；smart：智能组卷预览页（所有人共用同一网址，只能整页入库）
-export type ZujuanPageKind = 'paper' | 'question' | 'smart'
+// paper：试卷页 /2p3543573.html；question：单题页 /2q17150767.html；smart：智能组卷预览页（所有人共用同一网址，只能整页入库）；
+// basket：组卷中心 /zujuan/（从试题篮组的卷，同样共用网址、只能整页入库；页面上没有答案，入库时逐题打开单题页取答案）
+export type ZujuanPageKind = 'paper' | 'question' | 'smart' | 'basket'
 
 export function classifyZujuanUrl(raw: string): ZujuanPageKind | null {
   let url: URL
@@ -175,6 +176,7 @@ export function classifyZujuanUrl(raw: string): ZujuanPageKind | null {
   if (/^\/\d+p\d+\.html$/.test(url.pathname)) return 'paper'
   if (/^\/\d+q\d+\.html$/.test(url.pathname)) return 'question'
   if (/^\/zhineng-view\/?$/.test(url.pathname)) return 'smart'
+  if (/^\/zujuan\/?$/.test(url.pathname)) return 'basket'
   return null
 }
 

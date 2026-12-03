@@ -34,7 +34,7 @@ Windows 桌面应用：从组卷网入库试题，拖拽组卷，在应用内修
 | `src/main/browser.ts` | 采集用内置浏览器（会话分区 `persist:zujuan`，登录 Cookie 即时转持久，公式图按 SVG 获取） |
 | `src/main/db.ts` | SQLite 表结构与迁移（node:sqlite，无原生模块；触发器保证原题只读、版本只增不改） |
 | `src/main/assets.ts` / `asset-protocol.ts` | 图片按内容哈希存储与 `ewb-asset://` 协议 |
-| `src/main/library/` | 入库：拆题脚本 `extract-script.ts`（含知识点与难度）、试卷页拆题前显示答案 `reveal-answers.ts`、图片下载、去重、入库任务；查询与各项题数 `queries.ts`；章节与知识点、难度写入 `classify.ts` |
+| `src/main/library/` | 入库：拆题脚本 `extract-script.ts`（含知识点与难度）、拆题前显示答案 `reveal-answers.ts`（试卷页勾「显示全部答案和解析」、组卷中心逐题点开、单题页等答案填好）、图片下载、去重、入库任务；查询与各项题数 `queries.ts`；章节与知识点、难度写入 `classify.ts` |
 | `src/main/papers/` | 试卷、草稿、版本、下载记录的数据操作，试卷分类 `classify.ts`；草稿里题目 id、大题 id 必须唯一 |
 | `src/main/tags.ts` | 标签（题目标签与试卷标签各一套，共用实现） |
 | `src/main/export/` | 下载：内容规则 `document.ts`、PDF `pdf.ts`（勾「留作答区域」时先由 `paginate.ts` 在隐藏窗口里量高度、按页摊开作答空白再打印）、Word `docx.ts`、答题卡 `card.ts` / `render-card-html.ts`（计算题把题干抄在框里）、下载前检查 `check.ts`、文件名 `file-name.ts`、下载流程 `service.ts` |
@@ -42,7 +42,7 @@ Windows 桌面应用：从组卷网入库试题，拖拽组卷，在应用内修
 | `src/renderer/src/components/ui/` | 界面底座：方向 C 色板下的按钮、表单、弹窗、抽屉、提示条、红笔记号等通用组件；`format.ts` 是界面共用的时间格式、文件名、错误文案整理 |
 | `src/renderer/src/components/classify/` | 归类共用组件：章节 / 难度 / 知识点 / 标签筛选块、打标签小框、管理标签弹窗 |
 | `src/renderer/src/components/` | 题目显示 `QuestionHtml`、编辑器（含试卷结构栏与分值表、题库栏「更多筛选」）、版本历史、试题库（章节管理、批量操作条）、试卷库（分类栏、批量操作条）、下载弹窗 |
-| `test/fixtures/` | 组卷网真实页面样本（数学、英语、物理试卷页，数学单题页），只在本地，`*.html` 不进仓库 |
+| `test/fixtures/` | 组卷网真实页面样本（数学、英语、物理试卷页，数学单题页，数学组卷中心页），只在本地，`*.html` 不进仓库 |
 | `build/installer.nsh` | 安装程序的自定义段：更新或卸载时先用 `--quit` 请程序保存并退出，等不到再强制结束进程树，仍在才提示去任务管理器 |
 
 ## 登录保持自检

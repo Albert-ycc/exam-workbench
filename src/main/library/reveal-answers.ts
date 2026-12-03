@@ -1,4 +1,4 @@
-// 试卷页拆题前把答案显示出来：替用户勾上「显示全部答案和解析」，等组卷网把答案加载完。
+// 拆题前把答案显示出来：试卷页替用户勾上「显示全部答案和解析」，组卷中心逐题点开，单题页等页面脚本填好答案。
 // 拿不到答案（未登录、没有权限、页面改版）也照常拆题，只是这些题不带答案。页面侧的判断见 extract-script.ts 的 answerStateInPage。
 import type { AnswerState } from './extract-script'
 
@@ -29,8 +29,8 @@ export async function revealAnswers(deps: RevealDeps): Promise<RevealOutcome> {
     return 'page-changed'
   }
   if (state.total === 0 || state.filled >= state.total) return 'not-needed'
-  // 没点（未登录、没有勾选框）且原本也没勾上：答案不会自己出现，不等
-  if (!state.clicked && state.toggle !== 'on') return 'skipped'
+  // 没点（未登录、没有勾选框）且原本也没勾上：答案不会自己出现，不等。单题页与组卷中心（auto）登录后答案会逐题自己到，要等
+  if (!state.clicked && state.toggle !== 'on' && state.toggle !== 'auto') return 'skipped'
   const startedAt = now()
   let lastFilled = state.filled
   let lastChange = startedAt

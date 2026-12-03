@@ -493,26 +493,31 @@ export function extractInPage(options?: { probeOnly?: boolean }): ExtractedPage 
   let origin: { url: string; title: string } | null = null
 
   if (kind === 'paper') {
-    pageTitle = textOf(doc.querySelector('h2.exam-title .title-txt .txt')) || textOf(doc.querySelector('.exam-title .title-txt')) || collapse(doc.title.replace(/-组卷网\s*$/, ''))
+    // 组卷中心（/zujuan/）的卷名在 .paper-title .main-title
+    pageTitle = textOf(doc.querySelector('h2.exam-title .title-txt .txt')) || textOf(doc.querySelector('.exam-title .title-txt')) || textOf(doc.querySelector('.paper-title .main-title')) || collapse(doc.title.replace(/-组卷网\s*$/, ''))
     const declared = /共\s*(\d+)\s*题/.exec(textOf(doc.querySelector('.ques-type-count .sec-item__title')))
     declaredCount = declared ? Number(declared[1]) : null
-    const sectionTitles = Array.from(doc.querySelectorAll('.sec-title'))
+    // 大题标题：试卷页 .sec-title；组卷中心 .questype-head「一、单选题（共40分）」
+    const sectionTitles = Array.from(doc.querySelectorAll('.sec-title, .questype-head'))
     items.forEach((item) => {
       let section = ''
       for (const title of sectionTitles) {
         if (title.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING) {
-          const span = title.querySelector('span')
-          section = textOf(span || title).replace(/\s*添加题型下试题\s*$/, '')
+          const span = title.matches('.questype-head') ? title.querySelector('.questype-title') : title.querySelector('span')
+          section = textOf(span || title).replace(/\s*添加题型下试题\s*$/, '').replace(/\s*[（(]\s*共[^）)]*[）)]\s*$/, '')
         } else break
       }
       const addi = item.querySelector('.ques-additional .addi-info')
       const adder = item.querySelector('a.addques[qyname]')
       const difficulty = readPaperDifficulty(item)
+      // 组卷中心：题目编号在 .quesdiv 的 data-q-id；没有题型标签，题型取大题名去掉序号（「一、单选题」→「单选题」）
+      const quesdiv = item.querySelector('.quesdiv[data-q-id]')
       sources.push({
-        qid: item.getAttribute('questionid'),
+        qid: item.getAttribute('questionid') || (quesdiv ? quesdiv.getAttribute('data-q-id') : null),
         stem: item.querySelector('.exam-item__cnt') || item,
-        answer: item.querySelector('.exam-item__opt .item.answer'),
-        type: textOf(addi) || (adder ? adder.getAttribute('qyname') || '' : ''),
+        // 组卷中心的答案区在加载前是占位骨架、失败时是「答案解析加载失败」提示，只认加载好的答案
+        answer: quesdiv ? item.querySelector('.exam-item__opt .item.answer > .answer-parse-html, .exam-item__opt .item.answer > .ai-answer-html') : item.querySelector('.exam-item__opt .item.answer'),
+        type: textOf(addi) || (adder ? adder.getAttribute('qyname') || '' : '') || (quesdiv ? section.replace(/^[一二三四五六七八九十百]+\s*[、.．]\s*/, '') : ''),
         sourceLabel: textOf(item.querySelector('.ques-src')),
         sectionTitle: section,
         // 知识点挂在整个题块上（完形填空等多小题块也只有这一份）
@@ -578,6 +583,10 @@ export function extractInPage(options?: { probeOnly?: boolean }): ExtractedPage 
   // 阶段一：克隆题干、识别小题号
   const prepared = sources.map((source) => {
     const clone = source.stem.cloneNode(true) as Element
+    // 组卷中心题干开头的「(本题4分)」是组卷网加的分值标注，不属于题目
+    clone.querySelectorAll(':scope > .score').forEach((el) => {
+      if (/^[（(]\s*本题\s*[\d.]+\s*分\s*[）)]$/.test(textOf(el))) el.remove()
+    })
     return { source, clone, plan: analyze(collectMarkers(clone)) }
   })
   // 阶段二：用相邻题块的起始题号对账，小题数不能超过到下一块起始题号的间隔
@@ -630,33 +639,69 @@ export function extractScript(probeOnly = false): string {
   return `(${extractInPage.toString()})(${JSON.stringify({ probeOnly })})`
 }
 
-// ---------- 试卷页的答案 ----------
-// 登录后的试卷页答案默认是空的：勾选「显示全部答案和解析」后，组卷网才逐题把答案（多为图片）加载进 .exam-item__opt，
-// 刷新后勾选不保留。入库拆题前由应用替用户勾上，等答案加载完再拆。
-// click 为 true 时，只在「已登录、勾选框没勾、答案没齐」时点一下勾选框（已勾上再点会取消）；除此之外不动页面。
-// 与 extractInPage 一样经 .toString() 注入，必须自包含。
+// ---------- 页面上的答案 ----------
+// 登录后答案都不是随页面一起到的：
+// - 试卷页：勾选「显示全部答案和解析」后，组卷网才逐题把答案（多为图片）加载进 .exam-item__opt，刷新后勾选不保留；
+// - 组卷中心（/zujuan/）：没有总开关，点一下题目才展开并加载这一题的答案（再点收起），加载失败显示 .answer-parse-fail；
+// - 单题页：页面加载完后由页面脚本把答案填进答案区，不用点。
+// 入库拆题前由应用替用户勾上或点开，等答案加载完再拆。
+// click 为 true 时，只在已登录且答案没齐时点：试卷页点一下没勾的勾选框（已勾上再点会取消），组卷中心点开收着且没有答案的题；
+// 除此之外不动页面。与 extractInPage 一样经 .toString() 注入，必须自包含。
 
 export interface AnswerState {
   loggedIn: boolean // 页头认得出且没有可见的「登录」按钮
-  toggle: 'none' | 'off' | 'on' // 「显示全部答案和解析」勾选框
-  total: number // 试卷页题目数
+  // 试卷页「显示全部答案和解析」勾选框：none 没有、off 没勾、on 已勾；
+  // auto 表示没有总开关、答案会逐题自己到（单题页，或组卷中心点开之后）
+  toggle: 'none' | 'off' | 'on' | 'auto'
+  total: number // 题目数（单题页已登录时为 1）
   filled: number // 答案区已有内容的题目数
   clicked: boolean
 }
 
 export function answerStateInPage(click: boolean): AnswerState {
   const doc = document
+  const header = doc.querySelector('.item.join-member, .item.invite-award, .item.user-entry')
+  const loginBtn = doc.querySelector('.user-entry .login-btn') as HTMLElement | null
+  const loggedIn = Boolean(header) && !(loginBtn && loginBtn.offsetParent !== null)
+  const hasContent = (el: Element | null): boolean => Boolean(el && ((el.textContent || '').trim() || el.querySelector('img')))
+
+  // 单题页：答案区去掉标题、声明、知识点与登录提示后还有内容才算到了（与 extractInPage 的读法一致）
+  const detailRoot = doc.querySelector('.test-detail-page .quest-content .quesroot') || doc.querySelector('.ques-detail-page .quest-content .quesroot')
+  if (detailRoot) {
+    const pageRoot = detailRoot.closest('.test-detail-page, .ques-detail-page') || doc
+    const answerBox = Array.from(pageRoot.querySelectorAll('.answer-box')).filter((el) => !el.closest('.rec-tests'))[0] || null
+    let has = false
+    if (answerBox) {
+      const opt = answerBox.querySelector(':scope > .exam-item__opt')
+      const copy = (opt || answerBox).cloneNode(true) as Element
+      copy.querySelectorAll('.knowledges, .need-login, .title-bar, .explain-prompt').forEach((el) => el.remove())
+      has = hasContent(copy)
+    }
+    return { loggedIn, toggle: loggedIn ? 'auto' : 'none', total: loggedIn || has ? 1 : 0, filled: has ? 1 : 0, clicked: false }
+  }
+
   const scope = doc.querySelector('.exam-cnt') || doc
   const items = Array.from(scope.querySelectorAll('.tk-quest-item')).filter(
     (el) => !el.closest('.rec-tests') && !(el.parentElement && el.parentElement.closest('.tk-quest-item'))
   )
-  const filled = items.filter((item) => {
-    const answer = item.querySelector('.exam-item__opt .item.answer')
-    return Boolean(answer && ((answer.textContent || '').trim() || answer.querySelector('img')))
-  }).length
-  const header = doc.querySelector('.item.join-member, .item.invite-award, .item.user-entry')
-  const loginBtn = doc.querySelector('.user-entry .login-btn') as HTMLElement | null
-  const loggedIn = Boolean(header) && !(loginBtn && loginBtn.offsetParent !== null)
+  // 组卷中心的题目块里有可点开答案的 .quesdiv；答案只认已加载的 .answer-parse-html / .ai-answer-html
+  const basket = items.some((item) => item.querySelector('.quesdiv[data-action="openQuesAnswer"]'))
+  const answerOf = (item: Element): Element | null =>
+    basket ? item.querySelector('.exam-item__opt .item.answer > .answer-parse-html, .exam-item__opt .item.answer > .ai-answer-html') : item.querySelector('.exam-item__opt .item.answer')
+  const filled = items.filter((item) => hasContent(answerOf(item))).length
+  if (basket) {
+    let clicked = false
+    if (click && loggedIn) {
+      for (const item of items) {
+        const opt = item.querySelector('.exam-item__opt') as HTMLElement | null
+        const toggle = item.querySelector('.quesdiv[data-action="openQuesAnswer"]') as HTMLElement | null
+        if (!opt || !toggle || opt.style.display !== 'none' || hasContent(answerOf(item))) continue
+        toggle.click()
+        clicked = true
+      }
+    }
+    return { loggedIn, toggle: loggedIn ? 'auto' : 'none', total: items.length, filled, clicked }
+  }
   const box = doc.querySelector('.show-answer')
   const toggle: 'none' | 'off' | 'on' = !box ? 'none' : box.classList.contains('checked') ? 'on' : 'off'
   let clicked = false

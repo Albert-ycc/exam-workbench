@@ -143,7 +143,73 @@ const SYNTHETIC: Record<string, string> = {
   // 未登录：页头有可见的「登录」按钮，不点
   revealLoggedOut: revealPage('<a class="login-btn" href="#">登录</a>', ''),
   // 已经勾上但答案还没出来：不点（再点会取消勾选）
-  revealAlreadyOn: revealPage('<a>我的</a>', ' checked')
+  revealAlreadyOn: revealPage('<a>我的</a>', ' checked'),
+  // 组卷中心（/zujuan/，2026-12 线上结构）：没有总开关，点一下题目（.quesdiv）才展开并加载答案，再点收起。
+  // 第 1 题收着、点开后加载出图片；第 2 题已经展开且有答案（不能再点）；第 3 题点开后加载失败
+  revealBasket: basketPage(),
+  // 登录后的单题页：答案由页面脚本在加载完后才填进答案区，不用点
+  revealLateQuestion: lateQuestionPage('<div class="item join-member"><a>会员</a></div>'),
+  // 未登录的单题页：答案区只有登录提示，不等
+  revealLoggedOutQuestion: lateQuestionPage('<div class="item user-entry"><a class="login-btn" href="#">登录</a></div>')
+}
+
+function basketPage(): string {
+  const item = (qid: string, no: number, score: number, stem: string, opt: { shown: boolean; answer: string }): string =>
+    `<div class="ques-item ctrl-hide"><div class="ques-ctrl"><a href="javascript:void 0" title="详情" class="ctrl-btn look-detail" data-action="lookDetail" data-q-id="${qid}">详情</a></div>
+<div class="tk-quest-item quesroot"><div class="wrapper quesdiv" id="quesdiv${qid}" data-action="openQuesAnswer" data-q-id="${qid}">
+<div class="exam-item__cnt"><span class="quesindex">${no}．</span><span class="tips"></span><span class="score">(本题${score}分)</span>${stem}</div>
+<div class="exam-item__opt" style="${opt.shown ? '' : 'display: none;'}"><div class="item knowlegde"><span class="knowledge-title">【知识点】</span><div class="knowledge-box"><span class="knowledge-item" data-q-id="${qid}"><a class="knowledge-name" href="/czsx/zsd4723" target="_blank">有理数大小比较</a><a class="knowledge-explain" href="javascript:void(0);">解读</a></span></div></div>
+<div class="item answer">${opt.answer}</div></div></div></div></div>`
+  const head = (index: string, name: string, note: string): string =>
+    `<div class="questype-head"><div class="questype-head-box"><div class="questype-title"><span class="questype-index"><b>${index}</b></span><span class="questype-name" contenteditable="true">${name}</span><span class="questypenote">${note}</span></div><div class="questype-ctrl"><a title="上移" class="ctrl-icon-btn"></a></div></div></div>`
+  const skeleton = '<div class="skeleton"><div class="skeleton-long"></div></div>'
+  return `<!doctype html><html><head><title>组卷中心</title></head><body data-clicks="0">
+<ul class="nav"><li class="item join-member"><a>开通会员</a></li><li class="item invite-award"><a>邀请有礼</a></li></ul>
+<div class="paper-cnt-wrapper"><article class="paper-cnt"><div class="paper-main"><div class="paper-title"><div class="main-title">构造组卷</div></div><div class="paper-body"><div class="paper-part"><div class="part-body">
+<div class="ques-type">${head('一、', '单选题', '（共8分）')}<div class="questype-body">
+${item('900041', 1, 4, '下列各数中，最小的是（　　）<br>A．-3　B．0　C．2　D．-5', { shown: false, answer: skeleton })}
+${item('900042', 2, 4, '-2的相反数是（　　）<br>A．2　B．-2　C．0　D．1', { shown: true, answer: '<div class="answer-parse-html"><p>【答案】A</p></div>' })}
+</div></div>
+<div class="ques-type">${head('二、', '解答题', '（共10分）')}<div class="questype-body">
+${item('900043', 3, 10, '计算：(-3)+5．', { shown: false, answer: skeleton })}
+</div></div>
+</div></div></div></div></article></div>
+<script>
+document.addEventListener('click', (event) => {
+  const div = event.target.closest('[data-action="openQuesAnswer"]')
+  if (!div) return
+  document.body.dataset.clicks = String(Number(document.body.dataset.clicks) + 1)
+  const opt = div.querySelector('.exam-item__opt')
+  const show = opt.style.display === 'none'
+  opt.style.display = show ? '' : 'none'
+  const answer = div.querySelector('.item.answer')
+  if (!show || answer.querySelector('.answer-parse-html')) return
+  const qid = div.dataset.qId
+  setTimeout(() => {
+    answer.innerHTML = qid === '900043'
+      ? '<div class="answer-parse-fail"> 答案解析加载失败，请再次点击试题重试 </div>'
+      : '<div class="answer-parse-html"><img src="https://imzujuan.xkw.com/getAnswerAndParse/' + qid + '/2/x.png"></div>'
+  }, 150)
+})
+</script></body></html>`
+}
+
+function lateQuestionPage(header: string): string {
+  const loggedIn = !header.includes('login-btn')
+  return `<!doctype html><html><head><title>构造单题-组卷网</title></head><body>${header}
+<main class="page ques-detail-page"><article class="left-box"><div class="ques-detail-wrapper">
+<section class="quest-content"><div class="quesroot tk-quest-item" questionid="900111">
+<div class="ques-additional"><div class="infos"><span class="addi-info"><span class="info-cnt qt-name">填空题</span></span></div></div>
+<div class="wrapper quesdiv"><div class="exam-item__cnt">-5的绝对值是_____．</div></div>
+</div></section>
+<section class="answer-box"><h3 class="title-bar">答案解析</h3>${loggedIn ? '' : '<div class="need-login">登录后查看答案解析</div>'}<div class="explain-prompt">声明：本试题解析著作权归学科网及组卷网所有</div></section>
+</div></article></main>
+${loggedIn ? `<script>setTimeout(() => {
+  const opt = document.createElement('div')
+  opt.className = 'exam-item__opt'
+  opt.innerHTML = '<img src="https://imzujuan.xkw.com/getAnswerAndParse/900111/2/y.png">'
+  document.querySelector('.answer-box .title-bar').after(opt)
+}, 500)</script>` : ''}</body></html>`
 }
 
 function revealPage(headerInner: string, checked: string): string {
@@ -189,14 +255,15 @@ async function runPages(files: Record<string, string>): Promise<Record<string, P
           const run = (code: string): Promise<unknown> => win.webContents.executeJavaScriptInIsolatedWorld(7001, [{ code }])
           let reveal: unknown = undefined
           if (name.startsWith('reveal')) {
-            const first = (await run(revealClick)) as { clicked: boolean; filled: number; total: number }
+            const first = (await run(revealClick)) as { clicked: boolean; filled: number; total: number; toggle: string }
             let last = first
             const t0 = Date.now()
-            // 点了就等答案加载齐；没点也等一会儿，确认答案不会自己出现
-            while (Date.now() - t0 < (first.clicked ? 3000 : 600)) {
+            // 点了（或答案会自己到）就等答案加载齐；不然也等一会儿，确认答案不会自己出现
+            const waits = first.clicked || first.toggle === 'auto'
+            while (Date.now() - t0 < (waits ? 3000 : 600)) {
               await new Promise((resolve) => setTimeout(resolve, 100))
               last = (await run(revealRead)) as typeof first
-              if (first.clicked && last.filled >= last.total) break
+              if (waits && last.filled >= last.total) break
             }
             reveal = { first, last, clicks: Number(await run('document.body.dataset.clicks')) }
           }
@@ -567,6 +634,43 @@ await check('试卷页显示答案：未登录不点；已勾上的不再点（�
   }
 })
 
+await check('组卷中心：逐题点开收着且没答案的题，已展开的不点；卷名、大题、题号、题型取自页面，去掉「(本题N分)」，加载失败的提示不当答案', () => {
+  const { reveal, page, probe } = runs.revealBasket
+  assert.equal(probe.kind, 'paper')
+  assert.deepEqual(reveal!.first, { loggedIn: true, toggle: 'auto', total: 3, filled: 1, clicked: true })
+  assert.equal(reveal!.clicks, 2, '只点第 1、3 题；第 2 题已展开，再点会收起')
+  assert.equal(reveal!.last.filled, 2)
+  assert.equal(page.title, '构造组卷')
+  assert.deepEqual(page.questions.map((q) => q.qid), ['900041', '900042', '900043'])
+  assert.deepEqual(page.questions.map((q) => q.sectionTitle), ['一、单选题', '一、单选题', '二、解答题'])
+  assert.deepEqual(page.questions.map((q) => q.questionType), ['单选题', '单选题', '解答题'])
+  assert.deepEqual(page.questions.map((q) => q.start), [1, 2, 3])
+  for (const q of page.questions) {
+    assert.ok(!/本题|^\d/.test(q.stemText), `题干不带题号与分值标注：${q.stemText}`)
+    assert.deepEqual(q.knowledge, [{ id: 4723, name: '有理数大小比较', subject: 'czsx' }])
+  }
+  assert.ok(page.questions[0].stemText.startsWith('下列各数中，最小的是'))
+  assert.match(page.questions[0].answerHtml ?? '', /^<p><img src="ewb-pending:\d+"><\/p>$/)
+  assert.equal(page.images[Number(/ewb-pending:(\d+)/.exec(page.questions[0].answerHtml!)![1])], 'https://imzujuan.xkw.com/getAnswerAndParse/900041/2/x.png')
+  assert.equal(page.questions[1].answerHtml, '<p>【答案】A</p>')
+  assert.equal(page.questions[2].answerHtml, null, '「答案解析加载失败」不是答案')
+  assert.ok(!page.questions.some((q) => /解读|详情/.test(q.stemText + (q.answerHtml ?? ''))))
+})
+
+await check('单题页：登录后答案晚到，等它填好再拆；未登录不等', () => {
+  const late = runs.revealLateQuestion
+  assert.deepEqual(late.reveal!.first, { loggedIn: true, toggle: 'auto', total: 1, filled: 0, clicked: false })
+  assert.deepEqual(late.reveal!.last, { loggedIn: true, toggle: 'auto', total: 1, filled: 1, clicked: false })
+  assert.equal(late.page.kind, 'question')
+  assert.match(late.page.questions[0].answerHtml ?? '', /^<p><img src="ewb-pending:\d+"><\/p>$/)
+  const out = runs.revealLoggedOutQuestion
+  assert.deepEqual(out.reveal!.first, { loggedIn: false, toggle: 'none', total: 0, filled: 0, clicked: false })
+  assert.equal(out.page.questions[0].answerHtml, null)
+  // 已带答案的单题页（新版样本）不用等
+  const ready = runs.newQuestion.page
+  assert.ok(ready.questions[0].answerHtml)
+})
+
 // 等待逻辑：假时钟，按给定的答案数序列推进
 function fakeReveal(states: Array<Partial<AnswerState> | Error>, opts: { stopAfter?: number } = {}): { deps: RevealDeps; calls: boolean[]; elapsed: () => number } {
   let t = 0
@@ -607,6 +711,13 @@ await check('显示答案的等待：不需要、跳过、加载齐、停滞、�
   assert.deepEqual(f.calls, [true])
   f = fakeReveal([{ toggle: 'none' }])
   assert.equal(await revealAnswers(f.deps), 'skipped')
+  // 单题页、组卷中心（auto）：没点也要等答案自己到，到了就拆；一直不到按 firstMs 放弃
+  f = fakeReveal([{ toggle: 'auto', total: 1 }, { toggle: 'auto', total: 1 }, { toggle: 'auto', total: 1, filled: 1 }])
+  assert.equal(await revealAnswers(f.deps), 'complete')
+  assert.deepEqual(f.calls, [true, false, false])
+  f = fakeReveal([{ toggle: 'auto', total: 1 }])
+  assert.equal(await revealAnswers(f.deps), 'partial')
+  assert.ok(f.elapsed() > REVEAL.firstMs && f.elapsed() <= REVEAL.firstMs + 2 * REVEAL.pollMs)
 
   f = fakeReveal([{ clicked: true }, { toggle: 'on', filled: 1 }, { toggle: 'on', filled: 2 }, { toggle: 'on', filled: 3 }])
   assert.equal(await revealAnswers(f.deps), 'complete')
@@ -719,6 +830,9 @@ await check('组卷网链接分类、规范化与粘贴拆分', () => {
   assert.equal(classifyZujuanUrl('https://zujuan.xkw.com/2p3543573.html'), 'paper')
   assert.equal(classifyZujuanUrl('https://zujuan.xkw.com/2q17150767.html?from=x#top'), 'question')
   assert.equal(classifyZujuanUrl('https://zujuan.xkw.com/zhineng-view'), 'smart')
+  assert.equal(classifyZujuanUrl('https://zujuan.xkw.com/zujuan/'), 'basket')
+  assert.equal(classifyZujuanUrl('https://zujuan.xkw.com/zujuan'), 'basket')
+  assert.equal(classifyZujuanUrl('https://zujuan.xkw.com/zujuan/x'), null)
   assert.equal(classifyZujuanUrl('https://zujuan.xkw.com/czsx/zsd4740'), null)
   assert.equal(classifyZujuanUrl('https://evil.example.com/2p3543573.html'), null)
   assert.equal(classifyZujuanUrl('https://zujuan.xkw.com.evil.com/2p3543573.html'), null)
@@ -726,6 +840,7 @@ await check('组卷网链接分类、规范化与粘贴拆分', () => {
   assert.equal(classifyZujuanUrl('not a url'), null)
   assert.equal(normalizeImportUrl(' http://zujuan.xkw.com/2p3543573.html?x=1#a '), 'https://zujuan.xkw.com/2p3543573.html')
   assert.equal(normalizeImportUrl('https://zujuan.xkw.com/zhineng-view'), null)
+  assert.equal(normalizeImportUrl('https://zujuan.xkw.com/zujuan/'), null)
   assert.deepEqual(splitPastedLinks('a\n\n b  a\r\nc'), ['a', 'b', 'c'])
   assert.equal(primaryQuestionType('解答题-计算题'), '解答题')
   assert.equal(primaryQuestionType('单选题'), '单选题')
@@ -958,7 +1073,7 @@ try {
     assert.equal(stored.stemHtml, '<p>文字 ewb-pending:99 乙丙 结束</p>')
   })
 
-  await check('智能组卷预览页（共用网址）用题目编号哈希区分来源卷', async () => {
+  await check('智能组卷预览页与组卷中心（共用网址）用题目编号哈希区分来源卷', async () => {
     const smart = structuredClone(runs.english.page)
     smart.url = 'https://zujuan.xkw.com/zhineng-view'
     smart.questions = smart.questions.slice(10, 13)
@@ -968,6 +1083,11 @@ try {
     const b = await preparePage(other, other.url, { db, fetchImage: makeFetcher().fetcher, seen: new SeenQuestions(), pageIndex: 0 })
     assert.match(a.sourceUrl!, /^https:\/\/zujuan\.xkw\.com\/zhineng-view#sp-[0-9a-f]{12}$/)
     assert.notEqual(a.sourceUrl, b.sourceUrl)
+    // 组卷中心同样共用网址
+    const basket = structuredClone(smart)
+    basket.url = 'https://zujuan.xkw.com/zujuan/'
+    const c = await preparePage(basket, basket.url, { db, fetchImage: makeFetcher().fetcher, seen: new SeenQuestions(), pageIndex: 0 })
+    assert.match(c.sourceUrl!, /^https:\/\/zujuan\.xkw\.com\/zujuan\/#sp-[0-9a-f]{12}$/)
   })
 
   await check('试题库查询：题型大类含子类、来源卷、关键词只匹配文字、分页', () => {
