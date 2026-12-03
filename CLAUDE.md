@@ -8,7 +8,7 @@ Windows 桌面组卷应用：组卷网链接入库 → 拖拽组卷（试卷里�
 - 端到端：`node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning test/e2e/<名称>.e2e.ts [证据目录]`，各套构建到自己的 `out-<名称>/`；共用构建目录的几套由 `scripts/e2e/app.ts` 的目录锁排队，启动默认屏蔽外网，`library` 加 `--online` 才联网
 - 测试脚本（含临时写的排查脚本）建临时目录一律用 `scripts/temp-dir.ts` 的 `makeTempDir` / `evidenceDir`，不直接 `mkdtempSync`：退出时（正常、抛错、Ctrl-C / SIGTERM / SIGHUP）先杀本进程拉起的 Electron 再删目录。没传证据目录时截图随退出一起删，要看截图就传目录；`kill -9` 测试进程仍会留下目录
 - 版本管理在 GitHub：`origin` = https://github.com/Albert-ycc/exam-workbench（公开仓库，MIT）。提交后 `git push`；提交作者用 `Albert <197743926+Albert-ycc@users.noreply.github.com>`，仓库里不放真名、学校名、外置盘路径之外的个人信息（公开页面的规矩见记忆 feedback_public_profile_no_real_name）。
-- 打包：`npm run dist:win` → `release/组卷工作台-<version>-安装程序.exe`，交付时拷到 `/Volumes/外置中枢/如鱼得水/试卷捕手/安装包/`（拷完用 `cmp` 核对；外置盘会多出 `._` 开头的元数据文件，删掉）；旧版安装程序由用户自己删，自动删除会被权限拦下
+- 打包：`npm run dist:win` → `release/组卷工作台-<version>-安装程序.exe`，交付时拷到 `/Volumes/外置中枢/如鱼得水/试卷捕手/安装包/`（拷完用 `cmp` 核对；外置盘会多出 `._` 开头的元数据文件，删掉）；旧版安装程序由用户自己删，自动删除会被权限拦下。Mac 自用：`npm run dist:mac` 出的 .app 签名是坏的，先 `codesign --force --deep --sign -` 补本机签名再 `ditto` 到 /Applications
 
 ## 技术栈
 
@@ -41,7 +41,7 @@ Electron 44 + electron-vite 5 + React 19 + TypeScript 5.9；SQLite 用内置 `no
 
 - 现役 0.4.7（2026-12-03；0.4.0 → 0.4.7 各版改了什么见 `git log`，每条提交说明都写全了）。`npm test` 6 组 259 项全过；端到端 21 套在 0.4.6 全过，0.4.7 只动了入库，重跑了 `import-classify`、`library`、`pages`、`library-classify`、`smoke` 五套全过（`export-real` / `export-card-real` 要联网或真实数据，不在常跑之列）。安装包在外置盘 `试卷捕手/安装包/`，仓库 https://github.com/Albert-ycc/exam-workbench 与本地 main 同步。
 - 未验证：Windows 真机安装与更新（`build/installer.nsh` 的关闭流程只编译校验过，要从 0.4.1 更新到 0.4.2 以上时看）；Word / WPS 打开效果与打印（只用 LibreOffice 看过）；答案图片（`imzujuan.xkw.com`）在应用内置浏览器会话里的下载（页面结构已在真实登录页上核对过，下载只走过离线拦截）；真实触屏；难度系数 0.41–0.56 区间没见过样本，适中与困难暂按 0.50 划分；只有 viewBox 没宽高的 SVG 在 Word 导出的尺寸读取要在 Electron 里实测。
-- 没做与待拍板：升级前入库的无编号题指纹按旧算法，再入同一道会多一道（无法重算；样本里无编号题从未出现）；0.4.6 以前入库的试卷页题目、0.4.7 以前入库的单题页题目没有答案（旧版不勾「显示全部答案和解析」、不等单题页答案填好），答案存在只读的原题表里，再入同一链接按「已在库」跳过、补不上答案，眼下办法是在试题库删掉这些题再入（要不要做「再入补答案」待用户定）；答题卡对实验、作图、综合、作文类题型一律按填空横线排（用户 2026-10-26 定先维持，Windows 实测后再定）；大题未设分时试卷标题不写「（共 N 小题）」而答题卡写，规则分在 `export/document.ts` 与 `shared/numbering.ts` 两处；应用没有自己的图标。
+- 没做与待拍板：升级前入库的无编号题指纹按旧算法，再入同一道会多一道（无法重算；样本里无编号题从未出现）；0.4.6 以前入库的试卷页题目、0.4.7 以前入库的单题页题目没有答案（旧版不勾「显示全部答案和解析」、不等单题页答案填好），答案存在只读的原题表里，再入同一链接按「已在库」跳过、补不上答案，眼下办法是在试题库删掉这些题再入（要不要做「再入补答案」待用户定）；答题卡对实验、作图、综合、作文类题型一律按填空横线排（用户 2026-10-26 定先维持，Windows 实测后再定）；老师 2026-12-03 定了出卷版式标准（外置盘 `试卷捕手/出卷标准/`：标准文档、样张、复用本仓库出卷模块的一次性脚本），下载功能还做不到其中几项——卷头只留标题、选择题选项按列对齐、按页摊作答区并让最后一道压轴题跨页、答题卡只出两页且计算题抄题并排——要不要做进下载待用户定；大题未设分时试卷标题不写「（共 N 小题）」而答题卡写，规则分在 `export/document.ts` 与 `shared/numbering.ts` 两处；应用没有自己的图标。
 - 端到端不依赖会话暂存目录里的数据：需要真实题目时用 `test/fixtures` 经离线拦截入库（`pages.e2e.ts` 的写法）；样本不在仓库里，缺样本时相关测试跳过。
 - 高 DPI（125% / 150% 缩放）下「留作答区域」的量高与打印排版的偏差只用「量高偏小 20%」模拟过（`export-pdf-retry.e2e.ts`），打印页数多于计划时加大余量重排一次（`export/pdf.ts`），真实偏差要 Windows 真机看。
 - 下一步等用户在 Windows 电脑上实测 0.4.7 后按反馈修改。
