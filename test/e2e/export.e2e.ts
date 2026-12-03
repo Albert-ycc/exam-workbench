@@ -333,6 +333,24 @@ try {
   assert.deepEqual(shown, [lastRecord.filePath])
   ok('在文件夹中显示：下载记录里的文件放行，其他路径拒绝')
 
+  await app.evaluate(({ shell }) => {
+    ;(globalThis as unknown as { __opened: string[]; __openResult: string }).__opened = []
+    ;(globalThis as unknown as { __openResult: string }).__openResult = ''
+    shell.openPath = async (p: string) => {
+      ;(globalThis as unknown as { __opened: string[] }).__opened.push(p)
+      return (globalThis as unknown as { __openResult: string }).__openResult
+    }
+  })
+  assert.equal(await window.evaluate((p) => window.workbench.exporter.openFile(p), lastRecord.filePath), '')
+  await assert.rejects(window.evaluate(() => window.workbench.exporter.openFile('/etc/hosts')), /只能打开下载记录里的文件/)
+  await assert.rejects(window.evaluate((p) => window.workbench.exporter.openFile(p), join(filesDir, '没下载过.pdf')), /只能打开下载记录里的文件/)
+  await app.evaluate(() => {
+    ;(globalThis as unknown as { __openResult: string }).__openResult = '没有可打开此文件的程序'
+  })
+  assert.equal(await window.evaluate((p) => window.workbench.exporter.openFile(p), lastRecord.filePath), '没有可打开此文件的程序', 'openPath 的失败原因原样返回')
+  assert.deepEqual(await app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened), [lastRecord.filePath, lastRecord.filePath])
+  ok('打开文件：下载记录里的文件交给系统打开，其他路径拒绝，失败原因返回给界面')
+
   await app.evaluate(({ dialog }) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: ['/tmp'] })) as never
   })

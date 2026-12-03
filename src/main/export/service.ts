@@ -1,7 +1,7 @@
 // 下载流程：先生成到临时文件，再存版本，再记下载记录并改名落盘，最后记住本次配置。
 // 渲染器（PDF / Word）由外部注入，所以这里不依赖 Electron，版本、命名、覆盖保护的逻辑可以在 node 里直接测。
 import { existsSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { ExportKind, ExportOptions, PaperSnapshot } from '../../shared/domain.ts'
 import type { ExportCheck, ExportDefaults, ExportRequest, ExportResult } from '../../shared/export.ts'
@@ -9,9 +9,9 @@ import { assetPath } from '../assets.ts'
 import { ensureVersionForDownload, getExport, getPaper, getVersion, recordExport, transaction } from '../papers/repo.ts'
 import { buildCardDocument, type CardDocument } from './card.ts'
 import { checkDraft } from './check.ts'
-import { buildExportDocument, documentNodes, type ExportDocument } from './document.ts'
+import { buildExportDocument, type ExportDocument } from './document.ts'
 import { configWords, exportFileName, pickTargetPath, samePath, withWords } from './file-name.ts'
-import { collectImages } from './html-tree.ts'
+import { collectImages, type HNode } from './html-tree.ts'
 import { parseImageSource } from './image-src.ts'
 import { countPdfPages } from './pdf-pages.ts'
 import { checkDirectory, isDirectory, parseTarget, readExportDefaults, writeExportDefaults } from './settings.ts'
@@ -29,6 +29,7 @@ export interface ExportServiceDeps {
   settingsFile(): string
   defaultDirectory(): string
   renderers: Renderers
+  renameFile?: (from: string, to: string) => void // 测试替身：模拟目标文件被占用；默认 fs.renameSync
 }
 
 // 下载时自动存的版本说明：不写格式与版别，同一个版本后面还会挂别的下载
@@ -72,12 +73,25 @@ function writeTemp(directory: string, bytes: Uint8Array): string {
   return tmp
 }
 
-function moveTemp(tmp: string, target: string): void {
-  try {
-    renameSync(tmp, target)
-  } catch (error) {
-    rmSync(tmp, { force: true })
-    throw friendlyWriteError(error, target)
+const BUSY_CODES = ['EBUSY', 'EPERM', 'EACCES']
+const isBusy = (error: unknown): boolean => BUSY_CODES.includes((error as NodeJS.ErrnoException)?.code ?? '')
+const RETRY_DELAYS_MS = [100, 150, 200, 250, 300] // 约 1 秒：杀毒软件、同步盘的短暂持锁能等过去
+const sleepSync = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+// 改名：被占用时短暂重试（patient 为 false 时只试一次）；仍被占用返回 false（由调用方换文件名），其他错误直接抛
+function tryRename(rename: (from: string, to: string) => void, tmp: string, target: string, patient = true): boolean {
+  for (let i = 0; ; i++) {
+    try {
+      rename(tmp, target)
+      return true
+    } catch (error) {
+      if (!isBusy(error)) {
+        rmSync(tmp, { force: true })
+        throw friendlyWriteError(error, target)
+      }
+      if (!patient || i >= RETRY_DELAYS_MS.length) return false
+      sleepSync(RETRY_DELAYS_MS[i])
+    }
   }
 }
 
@@ -96,12 +110,29 @@ export function createExportService(deps: ExportServiceDeps) {
       return { missingAnswers: [], render: () => deps.renderers.card(card) }
     }
     const doc = buildExportDocument(snapshot, options)
-    const missing = new Set<string>()
-    for (const img of collectImages(documentNodes(doc))) {
-      const source = parseImageSource(img.attrs.src ?? '')
-      if (source?.kind === 'asset' && !existsSync(assetPath(deps.dataDir(), source.name))) missing.add(source.name)
+    // 图片文件找不到：记下是第几题（题干、答案，卷尾答案行里的用它的题号标签），老师才找得到要换的图
+    const missing = new Map<string, Set<string>>()
+    const check = (nodes: HNode[], where: string): void => {
+      for (const img of collectImages(nodes)) {
+        const source = parseImageSource(img.attrs.src ?? '')
+        if (source?.kind === 'asset' && !existsSync(assetPath(deps.dataDir(), source.name))) {
+          if (!missing.has(source.name)) missing.set(source.name, new Set())
+          missing.get(source.name)!.add(where)
+        }
+      }
     }
-    if (missing.size > 0) throw new Error(`有 ${missing.size} 张图片的文件找不到，请在编辑器中删除或替换这些图片后再下载`)
+    for (const section of doc.sections) {
+      for (const item of section.items) {
+        const where = `第 ${item.firstNo} 题`
+        check(item.body, where)
+        if (item.answer) check(item.answer, where)
+      }
+    }
+    for (const row of doc.answerKey ?? []) check(row.nodes, `答案页第 ${row.label} 题`)
+    if (missing.size > 0) {
+      const places = [...new Set([...missing.values()].flatMap((w) => [...w]))]
+      throw new Error(`有 ${missing.size} 张图片的文件找不到（在${places.join('、')}），请在编辑器中删除或替换这些图片后再下载`)
+    }
     return { missingAnswers: doc.missingAnswers, render: () => (doc.options.format === 'pdf' ? deps.renderers.pdf(doc) : deps.renderers.docx(doc)) }
   }
 
@@ -136,15 +167,40 @@ export function createExportService(deps: ExportServiceDeps) {
   }
 
   // 临时文件改名成正式文件名并记下载记录；返回最终路径，以及是否盖掉了已有的同名文件
-  function place(tmp: string, directory: string, snapshot: PaperSnapshot, versionNo: number, versionId: number, kind: ExportKind, options: ExportOptions): { filePath: string; overwritten: boolean } {
+  function place(tmp: string, directory: string, snapshot: PaperSnapshot, versionNo: number, versionId: number, kind: ExportKind, options: ExportOptions): { filePath: string; overwritten: boolean; busyFallbackFrom?: string } {
     const target = targetPathFor(directory, exportFileName(snapshot.title, versionNo, options, kind), versionId, kind, options)
-    const overwritten = existsSync(target)
-    // 记录先写、改名最后做：改名失败时记录随事务撤销
-    transaction(deps.db(), () => {
-      recordExport(deps.db(), versionId, options.format, options, target, kind)
-      moveTemp(tmp, target)
-    })
-    return { filePath: target, overwritten }
+    // 先改名、再写记录：目标文件被占用时要换文件名，记录里写的必须是实际落盘的路径；记录写失败（事务随之撤销）就把刚落盘的文件删掉
+    const rename = deps.renameFile ?? renameSync
+    let filePath = target
+    let overwritten = existsSync(target)
+    let busyFallbackFrom: string | undefined
+    if (!tryRename(rename, tmp, target)) {
+      busyFallbackFrom = basename(target)
+      const ext = extname(target)
+      const stem = basename(target, ext)
+      let moved = false
+      for (let n = 2; n < 20 && !moved; n++) {
+        const candidate = join(directory, `${stem} (${n})${ext}`)
+        if (existsSync(candidate)) continue
+        if (tryRename(rename, tmp, candidate, false)) {
+          filePath = candidate
+          moved = true
+        }
+      }
+      if (!moved) {
+        rmSync(tmp, { force: true })
+        throw friendlyWriteError(Object.assign(new Error('busy'), { code: 'EBUSY' }), target)
+      }
+      overwritten = false
+    }
+    try {
+      transaction(deps.db(), () => recordExport(deps.db(), versionId, options.format, options, filePath, kind))
+    } catch (error) {
+      if (!busyFallbackFrom && overwritten) throw error
+      rmSync(filePath, { force: true })
+      throw error
+    }
+    return { filePath, overwritten, ...(busyFallbackFrom ? { busyFallbackFrom } : {}) }
   }
 
   return {
@@ -202,7 +258,7 @@ export function createExportService(deps: ExportServiceDeps) {
             // 答题卡没有可选项，不覆盖「上一次的试卷配置」，只记保存位置
             const remembered = kind === 'paper' ? options : readExportDefaults(deps.settingsFile(), deps.defaultDirectory()).options
             writeExportDefaults(deps.settingsFile(), { options: remembered, directory })
-            return { kind, versionNo: result.version.versionNo, filePath: result.filePath, overwritten: result.overwritten, createdVersion: result.created, pageCount: made.pageCount, missingAnswers: made.prepared.missingAnswers }
+            return { kind, versionNo: result.version.versionNo, filePath: result.filePath, overwritten: result.overwritten, ...(result.busyFallbackFrom ? { busyFallbackFrom: result.busyFallbackFrom } : {}), createdVersion: result.created, pageCount: made.pageCount, missingAnswers: made.prepared.missingAnswers }
           } catch (error) {
             rmSync(made.tmp, { force: true })
             if (!(error instanceof SnapshotChanged)) throw error
@@ -221,8 +277,8 @@ export function createExportService(deps: ExportServiceDeps) {
         const original = dirname(record.filePath)
         const directory = isDirectory(original) ? original : readExportDefaults(deps.settingsFile(), deps.defaultDirectory()).directory
         const made = await produce(kind, version.snapshot, options, directory)
-        const { filePath, overwritten } = place(made.tmp, directory, version.snapshot, version.versionNo, version.id, kind, options)
-        return { kind, versionNo: version.versionNo, filePath, overwritten, createdVersion: false, pageCount: made.pageCount, missingAnswers: made.prepared.missingAnswers }
+        const { filePath, overwritten, busyFallbackFrom } = place(made.tmp, directory, version.snapshot, version.versionNo, version.id, kind, options)
+        return { kind, versionNo: version.versionNo, filePath, overwritten, ...(busyFallbackFrom ? { busyFallbackFrom } : {}), createdVersion: false, pageCount: made.pageCount, missingAnswers: made.prepared.missingAnswers }
       })
     },
 

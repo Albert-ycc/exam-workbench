@@ -5,7 +5,9 @@ import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { DB_FILE, migrateTo, openDatabase, SCHEMA_VERSION } from '../src/main/db.ts'
+import { pickDefaultDataDir } from '../src/main/data-dir.ts'
+import { DB_FILE, enableWal, migrateTo, openDatabase, SCHEMA_VERSION } from '../src/main/db.ts'
+import { computeWindowSize } from '../src/main/window-size.ts'
 import { makeTempDir } from './temp-dir.ts'
 
 const dir = makeTempDir('ewb-db-')
@@ -133,6 +135,50 @@ try {
     } finally {
       rmSync(old, { recursive: true, force: true })
     }
+  })
+
+  check('打开后日志模式为 WAL，等待锁 10 秒', () => {
+    const fresh = makeTempDir('ewb-db-wal-')
+    const wdb = openDatabase(fresh)
+    try {
+      assert.equal((wdb.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode, 'wal')
+      assert.equal((wdb.prepare('PRAGMA busy_timeout').get() as { timeout: number }).timeout, 10000)
+    } finally {
+      wdb.close()
+      rmSync(fresh, { recursive: true, force: true })
+    }
+  })
+  check('切不成 WAL 时（内存库返回 memory）照常用、不抛错', () => {
+    const mem = new DatabaseSync(':memory:')
+    assert.equal(enableWal(mem), 'memory')
+    mem.exec('CREATE TABLE t (a)')
+    mem.close()
+  })
+
+  const docsOneDrive = 'C:\\Users\\t\\OneDrive\\文档'
+  const noDb = (): boolean => false
+  check('默认数据目录：普通「文档」路径照旧', () => {
+    assert.equal(pickDefaultDataDir({ documents: '/Users/t/Documents', home: '/Users/t', hasDatabase: noDb }), join('/Users/t/Documents', '组卷工作台'))
+  })
+  check('默认数据目录：「文档」在 OneDrive（不分大小写）下改放主目录', () => {
+    assert.equal(pickDefaultDataDir({ documents: docsOneDrive, home: 'C:\\Users\\t', hasDatabase: noDb }), join('C:\\Users\\t', '组卷工作台'))
+    assert.equal(pickDefaultDataDir({ documents: 'D:\\onedrive - 学校\\文档', home: 'C:\\Users\\t', hasDatabase: noDb }), join('C:\\Users\\t', '组卷工作台'))
+  })
+  check('默认数据目录：「文档」是网络路径改放主目录', () => {
+    assert.equal(pickDefaultDataDir({ documents: '\\\\fileserver\\home\\t\\文档', home: 'C:\\Users\\t', hasDatabase: noDb }), join('C:\\Users\\t', '组卷工作台'))
+  })
+  check('默认数据目录：OneDrive 下已有老库继续用，不丢数据', () => {
+    const old = join(docsOneDrive, '组卷工作台')
+    assert.equal(pickDefaultDataDir({ documents: docsOneDrive, home: 'C:\\Users\\t', hasDatabase: (d) => d === old }), old)
+  })
+  check('窗口尺寸：1920×1040 用默认尺寸不最大化', () => {
+    assert.deepEqual(computeWindowSize({ width: 1920, height: 1040 }), { width: 1280, height: 820, minWidth: 1000, minHeight: 640, maximize: false })
+  })
+  check('窗口尺寸：1366×728 高度收到工作区并最大化', () => {
+    assert.deepEqual(computeWindowSize({ width: 1366, height: 728 }), { width: 1280, height: 728, minWidth: 1000, minHeight: 640, maximize: true })
+  })
+  check('窗口尺寸：1097×617 最小尺寸跟着降到工作区', () => {
+    assert.deepEqual(computeWindowSize({ width: 1097, height: 617 }), { width: 1097, height: 617, minWidth: 1000, minHeight: 617, maximize: true })
   })
 
   console.log(`数据库约束测试通过：${passed} 项`)

@@ -213,9 +213,23 @@ export function migrateTo(db: DatabaseSync, target: number): void {
   }
 }
 
+// 尝试切到 WAL，返回实际生效的模式。网络盘等不支持共享内存的位置切不成功（返回 delete 等，或直接抛错），照常用不报错
+export function enableWal(db: DatabaseSync): string {
+  try {
+    const row = db.prepare('PRAGMA journal_mode = WAL').get() as { journal_mode?: string } | undefined
+    return String(row?.journal_mode ?? 'unknown').toLowerCase()
+  } catch (error) {
+    console.warn('[db] 切换 WAL 失败，按默认日志模式运行：', error instanceof Error ? error.message : error)
+    return 'unknown'
+  }
+}
+
 export function openDatabase(dataDir: string): DatabaseSync {
   const db = new DatabaseSync(join(dataDir, DB_FILE))
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;')
+  db.exec('PRAGMA busy_timeout = 10000;')
+  const mode = enableWal(db)
+  if (mode !== 'wal') console.warn(`[db] 日志模式为 ${mode}，未启用 WAL（数据目录可能在网络盘上）`)
+  db.exec('PRAGMA foreign_keys = ON;')
   const current = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
   if (current > SCHEMA_VERSION) {
     db.close()

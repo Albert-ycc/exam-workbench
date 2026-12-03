@@ -25,6 +25,9 @@ Electron 44 + electron-vite 5 + React 19 + TypeScript 5.9；SQLite 用内置 `no
 - 界面守方向 C「红笔校样」：蓝黑管操作与选中，红只标改动和错误，琥珀管提示，圆角不超过 3px；新界面用 `src/renderer/src/components/ui/` 的组件。
 - 归类：名称规整（`cleanClassName` 去零宽与不可见字符，`classNameLength` 按字素计数，写入前 `checkClassName` 超长报错不截断）与难度档位（`difficultyTier`，按组卷网难度系数换算）只用 `src/shared/classify.ts`。原题表只读，知识点、难度、章节、标签都放附表；知识点与难度入库后只增不改，再入同一链接只补缺。分类与标签只用于整理，不进版本快照、不改试卷修改时间。
 - 数据库结构改动加迁移（`src/main/db.ts`），并补 `scripts/test-*.ts` 用例。
+- 默认数据目录只用 `src/main/data-dir.ts` 的 `pickDefaultDataDir`：「文档\组卷工作台」已有库就用它，「文档」在 OneDrive 或网络路径上时改放用户主目录下的「组卷工作台」；第一次开库成功后把实际目录写进 config.json。主窗口尺寸只用 `src/main/window-size.ts`（按主屏工作区取小，放不下 1280×820 就最大化）。
+- PDF 试卷一道题整段不跨页（比一页还高的题由 Chromium 拆）；下载落盘遇到文件被占用先重试约 1 秒，仍被占用另存为「 (2)」并在结果里带 `busyFallbackFrom`（`export/service.ts`）。
+- 端到端或排查脚本做「不预写数据目录的真实启动」时，`EWB_USER_DATA` 只隔离配置与登录，数据目录仍会落到本机真实的「文稿」：先在 config.json 里写好临时数据目录再启动。
 
 ## 不要做
 
@@ -34,8 +37,9 @@ Electron 44 + electron-vite 5 + React 19 + TypeScript 5.9；SQLite 用内置 `no
 
 ## 现状与下一步
 
-- 现役 0.4.4（2026-10-26；0.4.0 → 0.4.4 各版改了什么见 `git log`，每条提交说明都写全了）。`npm test` 6 组 243 项、端到端 19 套全过（`export-real` / `export-card-real` 要联网或真实数据，不在常跑之列）。安装包在外置盘 `试卷捕手/安装包/`，仓库 https://github.com/Albert-ycc/exam-workbench 与本地 main 同步。
+- 现役 0.4.5（2026-12-03；0.4.0 → 0.4.5 各版改了什么见 `git log`，每条提交说明都写全了）。`npm test` 6 组 253 项、端到端 21 套全过（`export-real` / `export-card-real` 要联网或真实数据，不在常跑之列）。安装包在外置盘 `试卷捕手/安装包/`，仓库 https://github.com/Albert-ycc/exam-workbench 与本地 main 同步。
 - 未验证：Windows 真机安装与更新（`build/installer.nsh` 的关闭流程只编译校验过，要从 0.4.1 更新到 0.4.2 以上时看）；Word / WPS 打开效果与打印（只用 LibreOffice 看过）；学科网真实登录后答案与知识点在页面上的位置（入库按未登录页面的结构读取）；真实触屏；难度系数 0.41–0.56 区间没见过样本，适中与困难暂按 0.50 划分；只有 viewBox 没宽高的 SVG 在 Word 导出的尺寸读取要在 Electron 里实测。
 - 没做与待拍板：升级前入库的无编号题指纹按旧算法，再入同一道会多一道（无法重算；样本里无编号题从未出现）；答题卡对实验、作图、综合、作文类题型一律按填空横线排（用户 2026-10-26 定先维持，Windows 实测后再定）；大题未设分时试卷标题不写「（共 N 小题）」而答题卡写，规则分在 `export/document.ts` 与 `shared/numbering.ts` 两处；应用没有自己的图标。
 - 端到端不依赖会话暂存目录里的数据：需要真实题目时用 `test/fixtures` 经离线拦截入库（`pages.e2e.ts` 的写法）；样本不在仓库里，缺样本时相关测试跳过。
-- 下一步等用户在 Windows 电脑上实测 0.4.4 后按反馈修改。
+- 高 DPI（125% / 150% 缩放）下「留作答区域」的量高与打印排版的偏差只用「量高偏小 20%」模拟过（`export-pdf-retry.e2e.ts`），打印页数多于计划时加大余量重排一次（`export/pdf.ts`），真实偏差要 Windows 真机看。
+- 下一步等用户在 Windows 电脑上实测 0.4.5 后按反馈修改。

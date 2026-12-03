@@ -3,8 +3,8 @@
 // Word 结构（选项制表位无表格框线、卷尾答案分页）、文件命名与覆盖保护、下载与版本、设置记忆。
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { DEFAULT_EXPORT_OPTIONS, normalizeExportOptions, type ExportOptions, type PaperSnapshot } from '../src/shared/domain.ts'
 import { assetPath } from '../src/main/assets.ts'
 import { openDatabase } from '../src/main/db.ts'
@@ -697,6 +697,72 @@ try {
     assert.equal(again.filePath, docxRecord.filePath)
     assert.equal(again.versionNo, 1)
   })
+  await check('目标文件被其他程序占用：短暂占用重试后照原名保存；一直占用改存「 (2)」并在结果里标记；全部占用则报错且不留版本', async () => {
+    const busyDir = join(root, 'busy')
+    mkdirSync(busyDir)
+    const busyPaper = createPaper(db, '占用测试')
+    saveDraft(db, busyPaper, draft)
+    const busyName = join(busyDir, '占用测试_v1_学生版.pdf')
+    let failTimes = 0
+    let alwaysBusy = new Set<string>()
+    let code = 'EBUSY'
+    let calls = 0
+    const stub = (from: string, to: string): void => {
+      calls++
+      if (failTimes > 0 || alwaysBusy.has(to)) {
+        failTimes--
+        throw Object.assign(new Error(code), { code })
+      }
+      renameSync(from, to)
+    }
+    const svc = createExportService({ db: () => db, dataDir: () => dataDir, settingsFile: () => join(root, 'busy-settings.json'), defaultDirectory: () => busyDir, renderers, renameFile: stub })
+    const stray = (): string[] => readdirSync(busyDir).filter((f) => f.endsWith('.tmp'))
+
+    failTimes = 2
+    const t0 = Date.now()
+    const retried = await svc.exportPaper({ paperId: busyPaper, kind: 'paper', options: student, directory: busyDir })
+    assert.equal(retried.filePath, busyName)
+    assert.equal(retried.busyFallbackFrom, undefined)
+    assert.equal(calls, 3, '前两次被占用，第三次成功')
+    assert.ok(Date.now() - t0 < 1500)
+    rmSync(busyName)
+    db.prepare('DELETE FROM exports WHERE version_id IN (SELECT id FROM paper_versions WHERE paper_id = ?)').run(busyPaper)
+
+    for (code of ['EPERM', 'EACCES']) {
+      calls = 0
+      alwaysBusy = new Set([busyName])
+      const started = Date.now()
+      const moved = await svc.exportPaper({ paperId: busyPaper, kind: 'paper', options: student, directory: busyDir })
+      const elapsed = Date.now() - started
+      assert.equal(moved.filePath, join(busyDir, '占用测试_v1_学生版 (2).pdf'), code)
+      assert.equal(moved.busyFallbackFrom, '占用测试_v1_学生版.pdf')
+      assert.equal(moved.overwritten, false)
+      assert.equal(calls, 7, '原名重试 6 次（约 1 秒）后换名，第 7 次落盘')
+      assert.ok(elapsed >= 900 && elapsed < 2500, `重试总时长约 1 秒：${elapsed}ms`)
+      assert.deepEqual(stray(), [])
+      const records = listVersions(db, busyPaper)[0].exports
+      assert.deepEqual(records.map((r) => r.filePath), [moved.filePath], '下载记录写实际路径')
+      assert.equal(listVersions(db, busyPaper).length, 1, '只有一个版本')
+      rmSync(moved.filePath)
+      // 清掉记录，下一轮从头来
+      db.prepare('DELETE FROM exports WHERE version_id IN (SELECT id FROM paper_versions WHERE paper_id = ?)').run(busyPaper)
+    }
+
+    // 原名与「 (2)」都被占用：落到「 (3)」
+    alwaysBusy = new Set([busyName, join(busyDir, '占用测试_v1_学生版 (2).pdf')])
+    writeFileSync(join(busyDir, '占用测试_v1_学生版 (2).pdf'), 'x')
+    const third = await svc.exportPaper({ paperId: busyPaper, kind: 'paper', options: student, directory: busyDir })
+    assert.equal(basename(third.filePath), '占用测试_v1_学生版 (3).pdf')
+
+    // 全部占用：报错、不留版本、不留临时文件
+    const lockedPaper = createPaper(db, '全占用')
+    saveDraft(db, lockedPaper, draft)
+    const lockedAll = new Proxy(new Set<string>(), { get: (t, k) => (k === 'has' ? () => true : Reflect.get(t, k)) })
+    alwaysBusy = lockedAll as Set<string>
+    await assert.rejects(svc.exportPaper({ paperId: lockedPaper, kind: 'paper', options: student, directory: busyDir }), /文件正在被其他程序打开/)
+    assert.equal(listVersions(db, lockedPaper).length, 0, '失败不留孤儿版本')
+    assert.deepEqual(stray(), [])
+  })
   check('只允许在文件夹中显示下载记录里出现过的文件', () => {
     assert.equal(service.isRecordedPath(join(outDir, '七年级数学第一单元测试_v1_学生版.pdf')), true)
     assert.equal(service.isRecordedPath('/etc/hosts'), false)
@@ -716,7 +782,7 @@ try {
     const withImage = createPaper(db, '带图试卷')
     const lost = `ewb-asset://${'0'.repeat(64)}.png`
     saveDraft(db, withImage, { sections: [{ id: 's', title: '解答题', items: [{ ...draft.sections[3].items[0], stemHtml: `<p>图 <img src="${lost}"></p>` }] }] })
-    await assert.rejects(service.exportPaper({ paperId: withImage, kind: 'paper', options: student, directory: outDir }), /1 张图片的文件找不到/)
+    await assert.rejects(service.exportPaper({ paperId: withImage, kind: 'paper', options: student, directory: outDir }), /1 张图片的文件找不到（在第 1 题）/)
     assert.equal(listVersions(db, withImage).length, 0)
     assert.equal(readdirSync(outDir).filter((n) => n.endsWith('.tmp')).length, 0)
   })

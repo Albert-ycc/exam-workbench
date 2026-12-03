@@ -571,7 +571,7 @@ export function buildDocxDocument(doc: ExportDocument, images: ImageLookup, meas
             new TableRow({
               cantSplit: true, // 整行不拆页，题号不会留在上一页
               children: [
-                new TableCell({ width: { size: labelW, type: WidthType.DXA }, margins: { left: 0, right: 80, top: 0, bottom: 0 }, children: [paragraphOf([{ t: 'text', text: row.label, fmt: { b: true } }], { ...base })] }),
+                new TableCell({ width: { size: labelW, type: WidthType.DXA }, margins: { left: 0, right: mmToTwips(3.5), top: 0, bottom: 0 }, children: [paragraphOf([{ t: 'text', text: row.label, fmt: { b: true } }], { ...base })] }),
                 new TableCell({ width: { size: bodyW, type: WidthType.DXA }, margins: { left: 80, right: 0, top: 0, bottom: 0 }, children: content.length > 0 ? content : [new Paragraph({ children: [] })] })
               ]
             })

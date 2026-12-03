@@ -13,6 +13,7 @@ export const CONTENT_HEIGHT_MM = PAPER_PAGE.heightMm - PAPER_PAGE.marginTopMm - 
 export const FILL = {
   safetyMm: 2, // 每页少用这么多，量出来的高度与打印排版的细微差别不至于把最后一段挤到下一页
   maxExtraRatio: 1.6, // 单题的空白最多再加基础空白的 1.6 倍（连同基础空白最多 2.6 倍）
+  retrySafetyMm: 6, // 打印出的页数比计划多时（量高偏小，高 DPI 缩放下会发生），改用这个余量重排一次
   rounds: 6 // 摊余量的轮数：先到上限的题退出，余下的再摊给其他题
 } as const
 
@@ -91,10 +92,11 @@ export interface FillReport {
   pages: number
   spareMm: number[] // 每页摊完后仍剩的高度（毫米）
   oversized: number // 比一页还高、交给 Chromium 拆页的段数
+  keyPages: number // 卷尾答案另起页后至少占的页数（不在摊开计划里，核对总页数时要加上）
 }
 
 // 在隐藏窗口里跑：找出各段、量高度、应用计划。页面里没有作答空白（没勾「留作答区域」）时什么都不做，返回 null
-function fillInPage(plan: typeof planPages, p: { capMm: number; ratio: number; rounds: number }): FillReport | null {
+function fillInPage(plan: typeof planPages, p: { capMm: number; pageMm: number; ratio: number; rounds: number; scale: number }): FillReport | null {
   const MM = 96 / 25.4
   if (!document.querySelector('.answer-space[data-sp]')) return null
   // 一段 = 一道题（.item）连同它前面还没归属的东西：试卷抬头、大题标题
@@ -115,7 +117,7 @@ function fillInPage(plan: typeof planPages, p: { capMm: number; ratio: number; r
   const end = last.getBoundingClientRect().bottom + window.scrollY + parseFloat(getComputedStyle(last).marginBottom)
   const base = units.map((u) => (u.spacer ? Number(u.spacer.dataset.sp) * MM : 0))
   const result = plan(
-    units.map((_u, i) => ({ height: (i + 1 < units.length ? tops[i + 1] : end) - tops[i], sp: base[i] })),
+    units.map((_u, i) => ({ height: ((i + 1 < units.length ? tops[i + 1] : end) - tops[i]) * p.scale, sp: base[i] })),
     p.capMm * MM,
     p.ratio,
     p.rounds
@@ -125,10 +127,14 @@ function fillInPage(plan: typeof planPages, p: { capMm: number; ratio: number; r
     if (u.spacer && result.extra[i] > 0) u.spacer.style.height = `${((base[i] + result.extra[i]) / MM).toFixed(2)}mm`
   })
   for (const i of result.breakBefore) units[i].first.style.breakBefore = 'page'
-  return { pages: result.pages.length, spareMm: result.pages.map((pg) => Math.round(pg.spare / MM)), oversized: result.pages.filter((pg) => pg.oversized).length }
+  const key = document.querySelector('section.answer-key')
+  const keyPages = key ? Math.ceil(key.getBoundingClientRect().height / (p.pageMm * MM)) : 0
+  return { pages: result.pages.length, spareMm: result.pages.map((pg) => Math.round(pg.spare / MM)), oversized: result.pages.filter((pg) => pg.oversized).length, keyPages }
 }
 
-export function fillScript(): string {
-  const params = { capMm: CONTENT_HEIGHT_MM - FILL.safetyMm, ratio: FILL.maxExtraRatio, rounds: FILL.rounds }
+// safetyMm 默认 FILL.safetyMm；高 DPI 缩放下量出的高度与打印排版差几个像素时，pdf.ts 加大它重排一次（FILL.retrySafetyMm）。
+// measureScale 只给测试用：小于 1 时模拟「量出来的高度偏小」
+export function fillScript(safetyMm: number = FILL.safetyMm, measureScale = 1): string {
+  const params = { capMm: CONTENT_HEIGHT_MM - safetyMm, pageMm: CONTENT_HEIGHT_MM, ratio: FILL.maxExtraRatio, rounds: FILL.rounds, scale: measureScale }
   return `(${fillInPage.toString()})(${planPages.toString()}, ${JSON.stringify(params)})`
 }

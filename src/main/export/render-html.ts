@@ -25,10 +25,10 @@ p.paper-total { font-size: 10pt; text-align: center; margin: 0 0 3mm; line-heigh
 .student-info .info-field { display: inline-block; margin: 0 ${STUDENT_INFO_GAP_MM / 2}mm; }
 .student-info .info-blank { display: inline-block; height: 1em; margin-left: 1.2mm; border-bottom: 0.25mm solid #000; }
 h2.section-heading { font-size: 11pt; margin: 4mm 0 1.5mm; line-height: 1.4; break-after: avoid; }
-.item { margin: 0 0 2.5mm; line-height: 2; }
-.item.has-space { break-inside: avoid; } /* 题干与它的作答留白不拆到两页 */
-/* 题号所在的第一段与下一段同页；紧挨着图片或表格的那一段也与它们同页，题号不会孤零零留在上一页 */
-.item > p:first-child { break-after: avoid; }
+.item { margin: 0 0 2.5mm; line-height: 2; break-inside: avoid; } /* 一道题整段不跨页，比一页还高的题 Chromium 照旧拆 */
+/* 题号所在的第一段与下一段同页；紧挨着图片或表格的那一段也与它们同页，题号不会孤零零留在上一页。
+   只对后面还有内容的第一段生效：单段的题这一段同时是最后一个子元素，avoid 会传到题目块上，一道道题连成一串被整串推到下一页 */
+.item > p:first-child:not(:last-child) { break-after: avoid; }
 .item p:has(+ p > img:only-child), .item p:has(+ table) { break-after: avoid; }
 .item p { margin: 0 0 1.2mm; }
 .item-answer { margin: 1.5mm 0 3mm; padding-left: 3mm; border-left: 0.6mm solid #8a8a8a; break-inside: avoid; line-height: 1.6; }
@@ -39,7 +39,7 @@ section.answer-key { break-before: page; }
 h2.key-title { font-size: 13pt; margin: 0 0 6mm; padding-bottom: 2mm; border-bottom: 0.4mm solid #000; line-height: 1.3; }
 .key-row { display: flex; margin: 0 0 4mm; break-inside: avoid; line-height: 1.6; } /* 题号与答案同页 */
 .key-row p { margin: 0 0 1.2mm; }
-.key-num { flex: 0 0 var(--key-w, 13mm); font-weight: bold; }
+.key-num { flex: 0 0 var(--key-w, 13mm); box-sizing: border-box; padding-right: 3.5mm; font-weight: bold; } /* 与答案之间留间隔，宽度含间隔 */
 .key-body { flex: 1 1 auto; min-width: 0; }
 img { max-width: 100%; vertical-align: middle; }
 img[width][height] { height: auto; }

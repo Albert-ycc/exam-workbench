@@ -1,13 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, screen, ipcMain, Menu, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { IPC, type Bounds, type ChangeFolderResult, type DataDirInfo } from '@shared/api'
 import { handleAssetProtocol, registerAssetScheme } from './asset-protocol'
 import { CollectBrowser, collectSession, persistLoginCookies, prepareCollectSession } from './browser'
-import { defaultDataDir, readConfig, resolveDataDir, writeConfig } from './config'
+import { defaultDataDir, readConfig, rememberDataDir, resolveDataDir, writeConfig } from './config'
 import type { AppContext } from './context'
 import { countRows, DB_FILE, openDatabase, SCHEMA_VERSION } from './db'
+import { computeWindowSize } from './window-size'
 import { registerExportIpc } from './export/ipc'
 import { registerLibraryIpc } from './library/ipc'
 import { registerPapersIpc } from './papers/ipc'
@@ -88,6 +89,7 @@ async function openDataDir(): Promise<boolean> {
     try {
       dataDir = resolveDataDir()
       db = openDatabase(dataDir)
+      rememberDataDir(dataDir)
       return true
     } catch (error) {
       const usingCustom = Boolean(readConfig().dataDir)
@@ -110,11 +112,12 @@ async function openDataDir(): Promise<boolean> {
 }
 
 function createWindow(): void {
+  const size = computeWindowSize(screen.getPrimaryDisplay().workAreaSize)
   const win = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 1000,
-    minHeight: 640,
+    width: size.width,
+    height: size.height,
+    minWidth: size.minWidth,
+    minHeight: size.minHeight,
     title: '组卷工作台',
     show: false,
     autoHideMenuBar: true,
@@ -130,7 +133,11 @@ function createWindow(): void {
     if (!win.isDestroyed()) win.webContents.send(IPC.browserState, state)
   })
 
-  win.once('ready-to-show', () => win.show())
+  win.once('ready-to-show', () => {
+    // 工作区放不下 1280×820（如 1366×768 笔记本）时直接最大化，避免下沿被任务栏盖住
+    if (size.maximize) win.maximize()
+    win.show()
+  })
   // 主窗口关了程序就退出：导出用的隐藏窗口可能还开着，不能靠 window-all-closed，否则程序留在后台，安装程序会报「正在运行」
   win.on('closed', () => {
     mainWindow = null

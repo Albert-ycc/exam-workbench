@@ -61,4 +61,9 @@ export function registerExportIpc(ctx: AppContext): void {
     if (!existsSync(filePath)) throw new Error('文件已被移动或删除')
     shell.showItemInFolder(filePath)
   })
+  handle(EXPORT_IPC.openFile, (filePath: string) => {
+    if (typeof filePath !== 'string' || !service.isRecordedPath(filePath)) throw new Error('只能打开下载记录里的文件')
+    if (!existsSync(filePath)) throw new Error('文件已被移动或删除')
+    return shell.openPath(filePath)
+  })
 }

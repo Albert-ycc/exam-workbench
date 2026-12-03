@@ -3,7 +3,8 @@
 import { app, BrowserWindow } from 'electron'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fillScript, PAPER_PAGE, type FillReport } from './paginate.ts'
+import { FILL, fillScript, PAPER_PAGE, type FillReport } from './paginate.ts'
+import { countPdfPages } from './pdf-pages.ts'
 
 const MM = 1 / 25.4 // 毫米 → 英寸（printToPDF 的页边距单位）
 const TIMEOUT_MS = 120_000
@@ -53,8 +54,9 @@ async function withPrintWindow(html: string, print: (win: BrowserWindow) => Prom
 }
 
 // 试卷：页边距与页脚由打印参数给出；勾了「留作答区域」的卷子先按页摊开作答空白（paginate.ts），再打印
-export function renderPdf(html: string): Promise<Buffer> {
-  return withPrintWindow(
+async function printPaper(html: string, safetyMm: number, measureScale: number): Promise<{ pdf: Buffer; expectedPages: number | null }> {
+  let expectedPages: number | null = null
+  const pdf = await withPrintWindow(
     html,
     (win) =>
       win.webContents.printToPDF({
@@ -67,10 +69,25 @@ export function renderPdf(html: string): Promise<Buffer> {
       }),
     async (win) => {
       await win.webContents.executeJavaScript('document.fonts.ready.then(() => true)')
-      const report = (await win.webContents.executeJavaScript(fillScript())) as FillReport | null
-      if (report) console.log(`[pdf] 按页摊开作答空白：${report.pages} 页，各页余量 ${report.spareMm.join('/')}mm${report.oversized ? `，${report.oversized} 段超过一页交给 Chromium 拆页` : ''}`)
+      const report = (await win.webContents.executeJavaScript(fillScript(safetyMm, measureScale))) as FillReport | null
+      if (report) {
+        expectedPages = report.pages + report.keyPages
+        console.log(`[pdf] 按页摊开作答空白：${report.pages} 页，各页余量 ${report.spareMm.join('/')}mm${report.oversized ? `，${report.oversized} 段超过一页交给 Chromium 拆页` : ''}`)
+      }
     }
   )
+  return { pdf, expectedPages }
+}
+
+// 打印出的页数比计划多：隐藏窗口里量的高度比打印排版偏小，某页末题被挤到下一页、后面按计划强制分页出了近空白页。
+// 加大每页余量重排一次；仍不一致就用第二次的结果，不报错。EWB_PDF_MEASURE_SCALE 只给测试用，模拟量高偏小（只作用于第一次）
+export async function renderPdf(html: string): Promise<Buffer> {
+  const scale = Number(process.env.EWB_PDF_MEASURE_SCALE) || 1
+  const first = await printPaper(html, FILL.safetyMm, scale)
+  const pages = countPdfPages(first.pdf)
+  if (first.expectedPages === null || pages === null || pages <= first.expectedPages) return first.pdf
+  console.log(`[pdf] 打印出 ${pages} 页，多于计划的 ${first.expectedPages} 页，加大余量重排`)
+  return (await printPaper(html, FILL.retrySafetyMm, 1)).pdf
 }
 
 // 答题卡：页面尺寸、页边距、四角定位块、页脚都写在页面自己的 @page 里（Chromium 的页边距盒），打印参数不再另给页边距

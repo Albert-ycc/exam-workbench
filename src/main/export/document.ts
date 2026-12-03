@@ -266,11 +266,11 @@ export function buildExportDocument(snapshot: PaperSnapshot, rawOptions: ExportO
 }
 
 // 卷尾答案左侧题号列的宽度（毫米）：按最长的题号估算，PDF 与 Word 共用，保证「5、6、7」这类合并题号放得下；
-// 完形填空这类 15 个小题的块题号很长，列宽封顶 28mm，超出的在列内折行
-export const KEY_LABEL_MAX_MM = 28
+// 完形填空这类 15 个小题的块题号很长，列宽封顶 30mm，超出的在列内折行
+export const KEY_LABEL_MAX_MM = 30
 export function keyLabelWidthMm(rows: AnswerKeyRow[]): number {
   const widest = Math.max(0, ...rows.map((r) => [...r.label].reduce((w, ch) => w + (ch === '、' ? 3.8 : 1.95), 0)))
-  return Math.min(KEY_LABEL_MAX_MM, Math.max(13, Math.ceil(widest + 4)))
+  return Math.min(KEY_LABEL_MAX_MM, Math.max(13, Math.ceil(widest + 7)))
 }
 
 // 整卷里出现的所有内容节点（题干、答案、卷尾答案）

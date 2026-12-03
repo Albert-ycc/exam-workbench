@@ -12,6 +12,7 @@ export interface ExportResult {
   kind: ExportKind
   versionNo: number
   filePath: string
+  busyFallbackFrom?: string // 原定文件名正被其他程序占用，改用别的文件名保存；这里是原定的文件名
   overwritten: boolean // 保存位置里原来就有同一个文件（同版本同配置的上次下载），这次把它覆盖了
   createdVersion: boolean // 本次下载是否新存了一个版本
   pageCount: number | null // PDF 的页数；Word 的页数要打开后才排得出来，为 null
@@ -67,6 +68,8 @@ export interface ExportApi {
   // 用某条下载记录对应的版本、类型和配置重新生成文件
   reexport(exportId: number): Promise<ExportResult>
   showInFolder(filePath: string): Promise<void>
+  // 用系统默认程序打开下载记录里的文件；返回系统给出的失败原因，成功为空字符串
+  openFile(filePath: string): Promise<string>
 }
 
 // 题号列表的紧凑写法：连续三个及以上写成范围，其余用顿号，如 [2,4,8,9,10,11] → 「2、4、8～11」
@@ -97,5 +100,6 @@ export const EXPORT_IPC = {
   checkExport: 'export:check',
   exportPaper: 'export:export-paper',
   reexport: 'export:reexport',
-  showInFolder: 'export:show-in-folder'
+  showInFolder: 'export:show-in-folder',
+  openFile: 'export:open-file'
 } as const

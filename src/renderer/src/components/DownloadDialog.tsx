@@ -288,6 +288,15 @@ export default function DownloadDialog({ paperId, open, initialKind = 'paper', o
     }
   }
 
+  const openFile = async (filePath: string): Promise<void> => {
+    try {
+      const failure = await window.workbench.exporter.openFile(filePath)
+      if (failure) setError(`无法打开文件：${failure}`)
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+
   const blocked = check?.blocked ?? false
   const blockingIssues = check?.issues.filter((i) => i.blocking) ?? []
   const tips = check?.issues.filter((i) => !i.blocking) ?? []
@@ -515,12 +524,22 @@ export default function DownloadDialog({ paperId, open, initialKind = 'paper', o
                       <span className="dl-result-file">{result.filePath.slice(splitAt(result.filePath))}</span>
                     </span>
                   </span>
+                  <Button size="sm" variant="link" onClick={() => void openFile(result.filePath)}>
+                    打开文件
+                  </Button>
                   <Button size="sm" variant="link" onClick={() => void showInFolder(result.filePath)}>
                     打开所在文件夹
                   </Button>
                 </li>
               ))}
             </ul>
+            {results.map(({ result }) =>
+              result.busyFallbackFrom ? (
+                <p key={result.filePath} className="dl-result-note" role="status">
+                  原文件「{result.busyFallbackFrom}」正被其他程序打开，已另存为「{result.filePath.slice(splitAt(result.filePath))}」
+                </p>
+              ) : null
+            )}
             <p className="dl-result-note">
               {results.some((r) => r.result.createdVersion)
                 ? `当前草稿已保存为 v${results[0].result.versionNo}`
